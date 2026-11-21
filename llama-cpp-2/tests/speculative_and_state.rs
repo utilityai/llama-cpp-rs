@@ -139,7 +139,7 @@ fn extended_decode_exposes_layer_inputs_and_state_copy_respects_slice_bounds() {
     assert_eq!(embeddings.len(), EMBEDDING_WIDTH * N_BATCH as usize);
     assert_eq!(&embeddings[..EMBEDDING_WIDTH], &[0.01_f32; EMBEDDING_WIDTH]);
 
-    let size = context.get_state_size();
+    let size = context.state_size();
     assert!(size > 0);
     let mut guarded = vec![0xa5; size + 8];
     assert_eq!(context.copy_state_data(&mut guarded[..size]), size);
@@ -150,7 +150,7 @@ fn extended_decode_exposes_layer_inputs_and_state_copy_respects_slice_bounds() {
 fn state_copy_rejects_a_short_slice_without_overwriting_its_guard() {
     let model = create_model();
     let context = create_context(&model);
-    let size = context.get_state_size();
+    let size = context.state_size();
     let mut guarded = vec![0xa5; size + 8];
     assert_eq!(context.copy_state_data(&mut guarded[..size - 1]), 0);
     assert_eq!(&guarded[size - 1..], &[0xa5; 9]);
