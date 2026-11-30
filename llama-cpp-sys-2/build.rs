@@ -1277,12 +1277,27 @@ fn main() {
     }
 
     // OpenMP
-    if cfg!(feature = "openmp") && target_triple.contains("gnu") {
-        if cfg!(feature = "static-openmp") {
-            emit_compiler_static_archive_search_path("libgomp.a");
-            println!("cargo:rustc-link-lib=static=gomp");
+    if cfg!(feature = "openmp") {
+        let openmp_lib = if target_triple.contains("gnu")
+            || target_triple.contains("netbsd")
+            || target_triple.contains("dragonfly")
+        {
+            Some("gomp")
+        } else if target_triple.contains("freebsd")
+            || target_triple.contains("openbsd")
+        {
+            Some("omp")
         } else {
-            println!("cargo:rustc-link-lib=gomp");
+            None
+        };
+
+        if let Some(lib) = openmp_lib {
+            if cfg!(feature = "static-openmp") {
+                emit_compiler_static_archive_search_path(&format!("lib{lib}.a"));
+                println!("cargo:rustc-link-lib=static={lib}");
+            } else {
+                println!("cargo:rustc-link-lib={lib}");
+            }
         }
     }
 
