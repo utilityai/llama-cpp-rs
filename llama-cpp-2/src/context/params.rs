@@ -1,6 +1,10 @@
 //! A safe wrapper around `llama_context_params`.
 mod get_set;
 
+use std::sync::Arc;
+
+use super::eval_callback::EvalCallback;
+
 /// A rusty wrapper around `rope_scaling_type`.
 #[repr(i8)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -300,9 +304,12 @@ impl From<llama_cpp_sys_2::ggml_type> for KvCacheType {
 )]
 pub struct LlamaContextParams {
     pub(crate) context_params: llama_cpp_sys_2::llama_context_params,
+    /// Kept alive for `context_params.cb_eval_user_data`, which points into it.
+    pub(crate) eval_callback: Option<Arc<dyn EvalCallback>>,
 }
 
-/// SAFETY: we do not currently allow setting or reading the pointers that cause this to not be automatically send or sync.
+/// SAFETY: we do not currently allow setting or reading the pointers that cause this to not be automatically send or sync,
+/// except `cb_eval_user_data`, which points to an `EvalCallback`, itself `Send + Sync`.
 unsafe impl Send for LlamaContextParams {}
 unsafe impl Sync for LlamaContextParams {}
 
@@ -317,6 +324,9 @@ unsafe impl Sync for LlamaContextParams {}
 impl Default for LlamaContextParams {
     fn default() -> Self {
         let context_params = unsafe { llama_cpp_sys_2::llama_context_default_params() };
-        Self { context_params }
+        Self {
+            context_params,
+            eval_callback: None,
+        }
     }
 }
