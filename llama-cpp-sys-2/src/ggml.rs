@@ -416,6 +416,9 @@ extern "C" {
     pub fn ggml_is_quantized(type_: ggml_type) -> bool;
 }
 extern "C" {
+    pub fn ggml_needs_scale(type_: ggml_type) -> bool;
+}
+extern "C" {
     pub fn ggml_ftype_to_ggml_type(ftype: ggml_ftype) -> ggml_type;
 }
 extern "C" {
@@ -1155,6 +1158,15 @@ extern "C" {
     ) -> *mut ggml_tensor;
 }
 extern "C" {
+    pub fn ggml_mul_mat_ext(
+        ctx: *mut ggml_context,
+        a: *mut ggml_tensor,
+        b: *mut ggml_tensor,
+        scale_a: *mut ggml_tensor,
+        scale_b: *mut ggml_tensor,
+    ) -> *mut ggml_tensor;
+}
+extern "C" {
     pub fn ggml_mul_mat_set_hint(a: *mut ggml_tensor, hint: ggml_op_hint);
 }
 extern "C" {
@@ -1163,6 +1175,16 @@ extern "C" {
         as_: *mut ggml_tensor,
         b: *mut ggml_tensor,
         ids: *mut ggml_tensor,
+    ) -> *mut ggml_tensor;
+}
+extern "C" {
+    pub fn ggml_mul_mat_id_ext(
+        ctx: *mut ggml_context,
+        as_: *mut ggml_tensor,
+        b: *mut ggml_tensor,
+        ids: *mut ggml_tensor,
+        scale_as: *mut ggml_tensor,
+        scale_b: *mut ggml_tensor,
     ) -> *mut ggml_tensor;
 }
 extern "C" {
@@ -2056,7 +2078,17 @@ extern "C" {
     pub fn ggml_flash_attn_ext_set_n_kv_max(a: *mut ggml_tensor, n_kv_max: i32);
 }
 extern "C" {
+    pub fn ggml_flash_attn_ext_set_sinks(a: *mut ggml_tensor, sinks: *mut ggml_tensor);
+}
+extern "C" {
     pub fn ggml_flash_attn_ext_add_sinks(a: *mut ggml_tensor, sinks: *mut ggml_tensor);
+}
+extern "C" {
+    pub fn ggml_flash_attn_ext_set_bias(
+        a: *mut ggml_tensor,
+        bias: *mut ggml_tensor,
+        bias_idxs: *mut ggml_tensor,
+    );
 }
 extern "C" {
     pub fn ggml_flash_attn_ext_has_indexed_bias(a: *const ggml_tensor) -> bool;
@@ -2064,8 +2096,8 @@ extern "C" {
 extern "C" {
     pub fn ggml_flash_attn_ext_add_indexed_bias(
         a: *mut ggml_tensor,
-        table: *mut ggml_tensor,
-        indices: *mut ggml_tensor,
+        bias: *mut ggml_tensor,
+        bias_idxs: *mut ggml_tensor,
     );
 }
 extern "C" {
@@ -3199,6 +3231,9 @@ pub type ggml_backend_set_n_threads_t = ::std::option::Option<
 >;
 pub type ggml_backend_dev_get_extra_bufts_t = ::std::option::Option<
     unsafe extern "C" fn(device: ggml_backend_dev_t) -> *mut ggml_backend_buffer_type_t,
+>;
+pub type ggml_backend_dev_graph_preprocess_t = ::std::option::Option<
+    unsafe extern "C" fn(device: ggml_backend_dev_t, graph: *const ggml_cgraph),
 >;
 pub type ggml_backend_set_abort_callback_t = ::std::option::Option<
     unsafe extern "C" fn(
