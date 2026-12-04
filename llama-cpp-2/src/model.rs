@@ -234,6 +234,21 @@ impl LlamaModel {
             .unwrap()
     }
 
+    /// Returns the sliding-window attention size, or 0 if the model has none.
+    ///
+    /// This is the window llama.cpp actually uses, which can differ from the GGUF's
+    /// `{arch}.attention.sliding_window` metadata (e.g. llama.cpp disables it for Phi-3).
+    ///
+    /// # Panics
+    ///
+    /// If llama.cpp returns a negative window, which it never does.
+    #[must_use]
+    pub fn n_swa(&self) -> u32 {
+        // It's never possible for this to panic because while the API interface is defined as an int32_t,
+        // the field it's accessing is a uint32_t.
+        u32::try_from(unsafe { llama_cpp_sys_2::llama_model_n_swa(self.model.as_ptr()) }).unwrap()
+    }
+
     /// Get metadata value as a string by key name
     pub fn meta_val_str(&self, key: &str) -> Result<String, MetaValError> {
         let key_cstring = CString::new(key)?;
