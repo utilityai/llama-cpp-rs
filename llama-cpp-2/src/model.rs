@@ -238,10 +238,6 @@ impl LlamaModel {
     ///
     /// This is the window llama.cpp actually uses, which can differ from the GGUF's
     /// `{arch}.attention.sliding_window` metadata (e.g. llama.cpp disables it for Phi-3).
-    ///
-    /// # Panics
-    ///
-    /// If llama.cpp returns a negative window, which it never does.
     #[must_use]
     pub fn n_swa(&self) -> u32 {
         // It's never possible for this to panic because while the API interface is defined as an int32_t,
