@@ -53,9 +53,36 @@ impl<'model> LlamaVocab<'model> {
         unsafe { llama_cpp_sys_2::llama_vocab_n_tokens(self.vocab.as_ptr()) }
     }
 
-    /// The text representation of a token, if any.
+    /// Whether `token` is an id of this vocabulary (`0..n_tokens()`).
+    ///
+    /// [`Self::bos`] and [`Self::eos`] return `-1` (`LLAMA_TOKEN_NULL`) for a
+    /// model without that token. llama.cpp looks token ids up with
+    /// `std::vector::at`, so an id outside the vocabulary throws a C++
+    /// exception, which Rust cannot catch: the process aborts. The accessors
+    /// below check this first.
+    #[must_use]
+    pub fn contains(&self, token: LlamaToken) -> bool {
+        (0..self.n_tokens()).contains(&token.0)
+    }
+
+    /// Panic (a Rust panic, unlike llama.cpp's exception) on a token outside
+    /// the vocabulary.
+    fn check(&self, token: LlamaToken) {
+        assert!(
+            self.contains(token),
+            "token {} is not in the vocabulary (0..{})",
+            token.0,
+            self.n_tokens()
+        );
+    }
+
+    /// The text representation of a token, if any; `None` for a token
+    /// outside the vocabulary.
     #[must_use]
     pub fn text(&self, token: LlamaToken) -> Option<&CStr> {
+        if !self.contains(token) {
+            return None;
+        }
         let text = unsafe { llama_cpp_sys_2::llama_vocab_get_text(self.vocab.as_ptr(), token.0) };
         if text.is_null() {
             None
@@ -67,14 +94,24 @@ impl<'model> LlamaVocab<'model> {
     }
 
     /// The score of a token.
+    ///
+    /// # Panics
+    ///
+    /// If `token` is not in the vocabulary (see [`Self::contains`]).
     #[must_use]
     pub fn score(&self, token: LlamaToken) -> f32 {
+        self.check(token);
         unsafe { llama_cpp_sys_2::llama_vocab_get_score(self.vocab.as_ptr(), token.0) }
     }
 
     /// The attributes of a token.
+    ///
+    /// # Panics
+    ///
+    /// If `token` is not in the vocabulary (see [`Self::contains`]).
     #[must_use]
     pub fn attr(&self, token: LlamaToken) -> LlamaTokenAttrs {
+        self.check(token);
         let attrs = unsafe { llama_cpp_sys_2::llama_vocab_get_attr(self.vocab.as_ptr(), token.0) };
         LlamaTokenAttrs::try_from(attrs).expect("token attr is valid")
     }
@@ -86,8 +123,13 @@ impl<'model> LlamaVocab<'model> {
     }
 
     /// Identify if the token is a control token or a render-able token.
+    ///
+    /// # Panics
+    ///
+    /// If `token` is not in the vocabulary (see [`Self::contains`]).
     #[must_use]
     pub fn is_control(&self, token: LlamaToken) -> bool {
+        self.check(token);
         unsafe { llama_cpp_sys_2::llama_vocab_is_control(self.vocab.as_ptr(), token.0) }
     }
 
@@ -335,6 +377,7 @@ impl<'model> LlamaVocab<'model> {
     /// tokens if the model is configured to do so.
     ///
     /// Special tokens are rendered in the output if `unparse_special` is set.
+    /// Tokens outside the vocabulary (see [`Self::contains`]) are skipped.
     ///
     /// # Example
     ///
@@ -357,6 +400,16 @@ impl<'model> LlamaVocab<'model> {
         remove_special: bool,
         unparse_special: bool,
     ) {
+        // Tokens outside the vocabulary have no text; llama.cpp would throw on
+        // them, so leave them out (copying only when there are any).
+        if !tokens.iter().all(|&t| self.contains(t)) {
+            let valid: Vec<LlamaToken> = tokens
+                .iter()
+                .copied()
+                .filter(|&t| self.contains(t))
+                .collect();
+            return self.detokenize_into(&valid, buffer, remove_special, unparse_special);
+        }
         let result = self.detokenize_raw(
             tokens,
             buffer.spare_capacity_mut(),
@@ -438,7 +491,8 @@ impl<'model> LlamaVocab<'model> {
     /// The output is placed into the vector's spare capacity, and the `Vec`
     /// will be resized if the output doesn't fit.
     ///
-    /// Special tokens are rendered in the output if `special` is set.
+    /// Special tokens are rendered in the output if `special` is set. A token
+    /// outside the vocabulary (see [`Self::contains`]) writes nothing.
     ///
     /// This will skip up to `lstrip` leading spaces before copying, which can
     /// be useful when encoding/decoding multiple tokens with
@@ -486,6 +540,11 @@ impl<'model> LlamaVocab<'model> {
         special: bool,
         lstrip: Option<NonZeroU16>,
     ) {
+        // A token outside the vocabulary (e.g. `bos()` of a model without
+        // one) has no text; llama.cpp would throw on it.
+        if !self.contains(token) {
+            return;
+        }
         let lstrip = lstrip.map_or(0, |it| i32::from(it.get()));
         let result = self.token_to_piece_raw(token, buffer.spare_capacity_mut(), special, lstrip);
 
