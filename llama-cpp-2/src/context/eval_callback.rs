@@ -1,6 +1,6 @@
 //! Watch the tensors a context computes, through llama.cpp's `cb_eval`.
 
-use std::ffi::{c_char, CStr};
+use std::ffi::{c_char, c_void, CStr};
 use std::fmt::{self, Debug, Formatter};
 use std::panic::RefUnwindSafe;
 
@@ -127,5 +127,39 @@ impl<'a> EvalTensor<'a> {
     #[must_use]
     pub fn info(&self) -> &EvalTensorInfo<'a> {
         &self.0
+    }
+
+    /// The size of the tensor's values in bytes.
+    #[must_use]
+    pub fn n_bytes(&self) -> usize {
+        // SAFETY: by `Self::new`, `raw` is a tensor ggml made.
+        unsafe { llama_cpp_sys_2::ggml_nbytes(self.0.raw) }
+    }
+
+    /// Fill `bytes` with the tensor's values starting `offset` bytes in, copying them
+    /// off the backend that computed them. Returns `false`, leaving `bytes` as it was,
+    /// if that reaches past [`Self::n_bytes`].
+    ///
+    /// The bytes are as ggml stores them: elements of [`EvalTensorInfo::type_name`] in
+    /// native byte order, laid out by [`EvalTensorInfo::strides`].
+    #[must_use]
+    pub fn read_into(&self, offset: usize, bytes: &mut [u8]) -> bool {
+        let in_range = offset
+            .checked_add(bytes.len())
+            .is_some_and(|end| end <= self.n_bytes());
+        if !in_range {
+            return false;
+        }
+        // SAFETY: by `Self::new`, the tensor is computed. The range lies inside it, and
+        // `bytes` holds all of the range.
+        unsafe {
+            llama_cpp_sys_2::ggml_backend_tensor_get(
+                self.0.raw,
+                bytes.as_mut_ptr().cast::<c_void>(),
+                offset,
+                bytes.len(),
+            );
+        }
+        true
     }
 }
