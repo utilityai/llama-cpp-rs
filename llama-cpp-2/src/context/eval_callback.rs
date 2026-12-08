@@ -4,7 +4,7 @@ use std::ffi::{c_char, c_void, CStr};
 use std::fmt::{self, Debug, Formatter};
 use std::panic::RefUnwindSafe;
 
-use super::params::KvCacheType;
+use crate::ggml_type::GgmlType;
 
 /// Sees the tensors a context computes, set with
 /// [`LlamaContextParams::with_eval_callback`](super::params::LlamaContextParams::with_eval_callback).
@@ -71,8 +71,8 @@ impl<'a> EvalTensorInfo<'a> {
 
     /// The type of the tensor's elements.
     #[must_use]
-    pub fn ggml_type(&self) -> KvCacheType {
-        KvCacheType::from(self.raw.type_)
+    pub fn ggml_type(&self) -> GgmlType {
+        GgmlType::from(self.raw.type_)
     }
 
     /// ggml's name for the type of the tensor's elements, such as `f32`, `f16` or `i32`,

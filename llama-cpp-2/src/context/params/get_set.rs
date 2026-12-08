@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use super::super::eval_callback::{EvalCallback, EvalTensor, EvalTensorInfo};
 use super::{
-    KvCacheType, LlamaAttentionType, LlamaContextParams, LlamaContextType, LlamaPoolingType,
-    RopeScalingType,
+    LlamaAttentionType, LlamaContextParams, LlamaContextType, LlamaPoolingType, RopeScalingType,
 };
+use crate::ggml_type::GgmlType;
 
 impl LlamaContextParams {
     /// Set the size of the context
@@ -558,12 +558,12 @@ impl LlamaContextParams {
     /// # Examples
     ///
     /// ```rust
-    /// # use llama_cpp_2::context::params::{LlamaContextParams, KvCacheType};
-    /// let params = LlamaContextParams::default().with_type_k(KvCacheType::Q4_0);
-    /// assert_eq!(params.type_k(), KvCacheType::Q4_0);
+    /// # use llama_cpp_2::{context::params::LlamaContextParams, ggml_type::GgmlType};
+    /// let params = LlamaContextParams::default().with_type_k(GgmlType::Q4_0);
+    /// assert_eq!(params.type_k(), GgmlType::Q4_0);
     /// ```
     #[must_use]
-    pub fn with_type_k(mut self, type_k: KvCacheType) -> Self {
+    pub fn with_type_k(mut self, type_k: GgmlType) -> Self {
         self.context_params.type_k = type_k.into();
         self
     }
@@ -578,8 +578,8 @@ impl LlamaContextParams {
     /// let _ = params.type_k();
     /// ```
     #[must_use]
-    pub fn type_k(&self) -> KvCacheType {
-        KvCacheType::from(self.context_params.type_k)
+    pub fn type_k(&self) -> GgmlType {
+        GgmlType::from(self.context_params.type_k)
     }
 
     /// Set the KV cache data type for V
@@ -587,12 +587,12 @@ impl LlamaContextParams {
     /// # Examples
     ///
     /// ```rust
-    /// # use llama_cpp_2::context::params::{LlamaContextParams, KvCacheType};
-    /// let params = LlamaContextParams::default().with_type_v(KvCacheType::Q4_1);
-    /// assert_eq!(params.type_v(), KvCacheType::Q4_1);
+    /// # use llama_cpp_2::{context::params::LlamaContextParams, ggml_type::GgmlType};
+    /// let params = LlamaContextParams::default().with_type_v(GgmlType::Q4_1);
+    /// assert_eq!(params.type_v(), GgmlType::Q4_1);
     /// ```
     #[must_use]
-    pub fn with_type_v(mut self, type_v: KvCacheType) -> Self {
+    pub fn with_type_v(mut self, type_v: GgmlType) -> Self {
         self.context_params.type_v = type_v.into();
         self
     }
@@ -607,8 +607,8 @@ impl LlamaContextParams {
     /// let _ = params.type_v();
     /// ```
     #[must_use]
-    pub fn type_v(&self) -> KvCacheType {
-        KvCacheType::from(self.context_params.type_v)
+    pub fn type_v(&self) -> GgmlType {
+        GgmlType::from(self.context_params.type_v)
     }
 
     /// Set whether embeddings are enabled
