@@ -134,8 +134,12 @@ extern "C" int llama_rs_fit_params(
     struct llama_model_tensor_buft_override * tensor_buft_overrides,
     size_t * margins,
     uint32_t n_ctx_min,
-    const void * extra,
+    const struct llama_rs_fit_extra_model * extra,
     enum ggml_log_level log_level) {
+    common_fit_extra_model extra_model = {};
+    if (extra) {
+        extra_model = {{extra->path_model}, extra->mparams, extra->cparams, extra->shares_model};
+    }
     return static_cast<int>(common_fit_params(
         std::vector<std::string>{path_model},
         mparams,
@@ -144,7 +148,7 @@ extern "C" int llama_rs_fit_params(
         tensor_buft_overrides,
         margins,
         n_ctx_min,
-        static_cast<const common_fit_extra_model *>(extra),
+        extra ? &extra_model : nullptr,
         log_level));
 }
 

@@ -18,6 +18,22 @@ pub struct FitResult {
     pub n_ctx: u32,
 }
 
+/// A second model to fit alongside the main one in [`LlamaModelParams::fit_params`], such as a
+/// draft model. Its memory is laid out on the main model's devices and measured at the main
+/// model's context size.
+#[cfg(feature = "common")]
+#[derive(Debug, Clone, Copy)]
+pub struct FitExtraModel<'a> {
+    /// Path to the extra model's GGUF file.
+    pub model_path: &'a CStr,
+    /// The extra model's parameters, as it will be loaded.
+    pub params: &'a LlamaModelParams,
+    /// The extra model's context parameters; `n_ctx` follows the main model's context.
+    pub context_params: &'a LlamaContextParams,
+    /// The weights are already counted in the main model, as for an MTP context of the same model.
+    pub shares_model: bool,
+}
+
 /// Error returned by [`LlamaModelParams::fit_params`].
 #[cfg(feature = "common")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -358,6 +374,7 @@ impl LlamaModelParams {
     /// - `margins` — memory margin per device in bytes. Must have at least
     ///   `llama_max_devices()` elements.
     /// - `n_ctx_min` — minimum context size to preserve when reducing memory usage.
+    /// - `extra` — a model to fit alongside this one, such as a draft model; `None` if there is none.
     /// - `log_level` — minimum log level for fitting output; lower levels are routed
     ///   to the debug log.
     ///
@@ -376,6 +393,7 @@ impl LlamaModelParams {
         cparams: &mut LlamaContextParams,
         margins: &mut [usize],
         n_ctx_min: u32,
+        extra: Option<FitExtraModel<'_>>,
         log_level: llama_cpp_sys_2::ggml_log_level,
     ) -> Result<FitResult, FitError> {
         let max_devices = unsafe { llama_cpp_sys_2::llama_max_devices() };
@@ -399,6 +417,19 @@ impl LlamaModelParams {
         self.params.tensor_split = null::<f32>();
         self.params.tensor_buft_overrides = null();
 
+        // The fit only measures the extra model and sets its `n_ctx`, so hand it copies.
+        let mut extra_params = extra.map(|e| (e.params.params, e.context_params.context_params));
+        let extra_model = extra
+            .zip(extra_params.as_mut())
+            .map(
+                |(e, (mparams, cparams))| llama_cpp_sys_2::llama_rs_fit_extra_model {
+                    path_model: e.model_path.as_ptr(),
+                    mparams,
+                    cparams,
+                    shares_model: e.shares_model,
+                },
+            );
+
         let status = unsafe {
             llama_cpp_sys_2::llama_rs_fit_params(
                 model_path.as_ptr(),
@@ -408,7 +439,9 @@ impl LlamaModelParams {
                 self.buft_overrides.as_mut_ptr(),
                 margins.as_mut_ptr(),
                 n_ctx_min,
-                std::ptr::null_mut(),
+                extra_model
+                    .as_ref()
+                    .map_or(std::ptr::null(), std::ptr::from_ref),
                 log_level,
             )
         };
