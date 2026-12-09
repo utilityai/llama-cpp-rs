@@ -1,4 +1,6 @@
+use std::ffi::c_void;
 use std::num::NonZeroU32;
+use std::panic::{RefUnwindSafe, UnwindSafe};
 
 use super::{
     KvCacheType, LlamaAttentionType, LlamaContextParams, LlamaContextType, LlamaPoolingType,
@@ -127,6 +129,84 @@ impl LlamaContextParams {
     #[must_use]
     pub fn n_seq_max(&self) -> u32 {
         self.context_params.n_seq_max
+    }
+
+    /// Set `callback` as llama.cpp's `cb_eval`, which llama.cpp calls on the decoding
+    /// thread. A context made from these params keeps the callback. A panic in it aborts
+    /// the process.
+    ///
+    /// The callback takes a tensor and a flag, `ask`, and has two modes, the same as
+    /// `cb_eval`. In the first, when `ask` is `true`, a tensor that is not yet computed
+    /// is passed, and llama.cpp is asking whether to hand this tensor back in the second
+    /// mode once it has been computed. Return `true` to get it. In the second mode, when
+    /// `ask` is `false`, a computed tensor is passed. This is one the callback has
+    /// previously said it wanted a computed version of. Only in this second mode does
+    /// the tensor hold its computed values. Return `true` here as well, since `false`
+    /// makes llama.cpp stop computing the graph.
+    ///
+    /// The first mode is run for every tensor the graph computes, so keep it cheap.
+    /// Passing a computed tensor in the second mode requires splitting the computation
+    /// graph at that tensor, which can slow things down a lot, especially on GPU backends.
+    ///
+    /// The tensor comes as the raw `ggml_tensor` that the functions of `llama-cpp-sys-2`
+    /// take. What it points to, for how long, and what may be done with it are
+    /// llama.cpp's to say. This crate makes no promise of its own about any of it.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// # use std::sync::atomic::{AtomicUsize, Ordering};
+    /// # use std::sync::Arc;
+    /// # use llama_cpp_2::context::params::LlamaContextParams;
+    /// // Count the tensors llama.cpp asks about, and ask for none of them.
+    /// let asked = Arc::new(AtomicUsize::new(0));
+    /// let params = LlamaContextParams::default().with_eval_callback({
+    ///     let asked = Arc::clone(&asked);
+    ///     move |_tensor, _ask| {
+    ///         asked.fetch_add(1, Ordering::Relaxed);
+    ///         false
+    ///     }
+    /// });
+    /// ```
+    #[must_use]
+    pub fn with_eval_callback<F>(mut self, callback: F) -> Self
+    where
+        F: Fn(*mut llama_cpp_sys_2::ggml_tensor, bool) -> bool
+            + Send
+            + Sync
+            + UnwindSafe
+            + RefUnwindSafe
+            + 'static,
+    {
+        /// The `cb_eval` that calls an `F`.
+        ///
+        /// # Safety
+        ///
+        /// Until this returns, `user_data` must point to an `F` that is not dropped and
+        /// that nothing has a `&mut` to.
+        unsafe extern "C" fn cb_eval<F: Fn(*mut llama_cpp_sys_2::ggml_tensor, bool) -> bool>(
+            tensor: *mut llama_cpp_sys_2::ggml_tensor,
+            ask: bool,
+            user_data: *mut c_void,
+        ) -> bool {
+            // SAFETY: nothing outside `with_eval_callback` can name this function, and it
+            // sets it as `cb_eval` with the same `F` as the box it points
+            // `cb_eval_user_data` into, which nothing else writes. The params, and then
+            // the context made from them, keep that box until `llama_free` has returned,
+            // and never give it out, so there is no `&mut F`.
+            let callback = unsafe { &*user_data.cast_const().cast::<F>() };
+            callback(tensor, ask)
+        }
+
+        let callback = Box::new(callback);
+        self.context_params.cb_eval = Some(cb_eval::<F>);
+        // This points to the closure and not to the box, so it stays right wherever the
+        // box is moved. Tree Borrows allows it to still be used after such a move. Stacked
+        // Borrows disagrees if the closure changes state that it owns, which an `Fn` can
+        // do through interior mutability, such as an atomic that it captured by value.
+        self.context_params.cb_eval_user_data = (&raw const *callback).cast_mut().cast::<c_void>();
+        self.eval_callback = Some(callback);
+        self
     }
 
     /// Set the number of recurrent-state rollback snapshots per sequence.
