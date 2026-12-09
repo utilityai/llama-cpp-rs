@@ -13,7 +13,16 @@ use crate::ggml_type::GgmlType;
 /// A panic in either aborts the process.
 pub trait EvalCallback: Send + Sync + Debug + RefUnwindSafe + 'static {
     /// Whether to see `tensor` once it is computed. Asked for every tensor of every
-    /// graph, so keep it cheap; each `true` makes the backend stop there.
+    /// graph, so keep it cheap.
+    ///
+    /// Answer `true` sparingly, as each one slows the decode. A backend is normally
+    /// handed a whole graph at once, which lets it merge neighbouring operations and,
+    /// on a GPU, queue up the work without waiting for the results. Each `true` cuts
+    /// the graph at `tensor`, and llama.cpp waits for the backend to finish everything
+    /// up to the cut before it hands over the rest. A few tensors per graph cost
+    /// little, but wanting most of them can slow decoding considerably. GPU backends
+    /// lose the most; the CPU computes each tensor before moving on anyway, so it
+    /// loses little.
     fn wants_tensor(&self, tensor: &EvalTensorInfo<'_>) -> bool;
 
     /// Called with each tensor [`Self::wants_tensor`] asked for, once it is computed.
