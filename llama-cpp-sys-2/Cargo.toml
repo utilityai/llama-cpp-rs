@@ -16,6 +16,7 @@ include = [
     "wrapper_utils.h",
     "build.rs",
     "/src",
+    "/patches",
 
     # Everything needed for building GGML (CMake, include and src)
     #

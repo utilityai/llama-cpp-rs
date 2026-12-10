@@ -1,0 +1,11 @@
+[package]
+name = "update-patches"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+diffy = "0.5.2"
+
+[lints]
+workspace = true
