@@ -5,7 +5,9 @@ use std::fmt::{Debug, Formatter};
 use std::marker::PhantomData;
 use std::num::NonZeroI32;
 use std::slice;
+use std::sync::Arc;
 
+use crate::context::eval_callback::EvalCallback;
 use crate::llama_batch::LlamaBatch;
 use crate::model::{LlamaLoraAdapter, LlamaModel};
 use crate::ptr::Ptr;
@@ -19,6 +21,7 @@ use crate::{
     LlamaLoraAdapterRemoveError, LlamaLoraAdapterSetError,
 };
 
+pub mod eval_callback;
 pub mod kv_cache;
 pub mod params;
 pub mod session;
@@ -29,6 +32,8 @@ pub struct LlamaContext<'a> {
     pub(crate) context: Ptr<llama_cpp_sys_2::llama_context>,
     /// Backend samplers kept alive for the context's lifetime.
     _backend_samplers: Vec<(i32, LlamaSampler)>,
+    /// Kept alive for the context's `cb_eval`; dropped after `Drop` frees the context.
+    _eval_callback: Option<Arc<dyn EvalCallback>>,
     /// The context internally holds a reference to the model, which can be
     /// retrieved with `llama_get_model`.
     model: PhantomData<&'a LlamaModel>,
@@ -52,10 +57,14 @@ impl Debug for LlamaContext<'_> {
 }
 
 impl<'model> LlamaContext<'model> {
-    pub(crate) fn new(llama_context: Ptr<llama_cpp_sys_2::llama_context>) -> Self {
+    pub(crate) fn new(
+        llama_context: Ptr<llama_cpp_sys_2::llama_context>,
+        eval_callback: Option<Arc<dyn EvalCallback>>,
+    ) -> Self {
         Self {
             context: llama_context,
             _backend_samplers: Vec::new(),
+            _eval_callback: eval_callback,
             model: PhantomData,
             data: PhantomData,
         }
@@ -64,10 +73,12 @@ impl<'model> LlamaContext<'model> {
     pub(crate) fn with_samplers(
         llama_context: Ptr<llama_cpp_sys_2::llama_context>,
         backend_samplers: Vec<(i32, LlamaSampler)>,
+        eval_callback: Option<Arc<dyn EvalCallback>>,
     ) -> Self {
         Self {
             context: llama_context,
             _backend_samplers: backend_samplers,
+            _eval_callback: eval_callback,
             model: PhantomData,
             data: PhantomData,
         }

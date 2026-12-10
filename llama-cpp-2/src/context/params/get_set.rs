@@ -1,9 +1,12 @@
+use std::ffi::c_void;
 use std::num::NonZeroU32;
+use std::sync::Arc;
 
+use super::super::eval_callback::{EvalCallback, EvalTensor, EvalTensorInfo};
 use super::{
-    KvCacheType, LlamaAttentionType, LlamaContextParams, LlamaContextType, LlamaPoolingType,
-    RopeScalingType,
+    LlamaAttentionType, LlamaContextParams, LlamaContextType, LlamaPoolingType, RopeScalingType,
 };
+use crate::ggml_type::GgmlType;
 
 impl LlamaContextParams {
     /// Set the size of the context
@@ -127,6 +130,46 @@ impl LlamaContextParams {
     #[must_use]
     pub fn n_seq_max(&self) -> u32 {
         self.context_params.n_seq_max
+    }
+
+    /// Hand `callback` the tensors it asks for while the context computes, through
+    /// llama.cpp's `cb_eval`. The context keeps the callback alive.
+    #[must_use]
+    pub fn with_eval_callback<C: EvalCallback>(mut self, callback: Arc<C>) -> Self {
+        /// The `cb_eval` that hands tensors to a `C`.
+        ///
+        /// # Safety
+        ///
+        /// Until this returns, `user_data` must point to a `C` that has not been dropped and
+        /// that nothing has a `&mut` to, and `tensor` to a tensor of the graph llama.cpp is
+        /// computing, already computed unless `ask`.
+        unsafe extern "C" fn trampoline<C: EvalCallback>(
+            tensor: *mut llama_cpp_sys_2::ggml_tensor,
+            ask: bool,
+            user_data: *mut c_void,
+        ) -> bool {
+            // SAFETY: nothing outside `with_eval_callback` can name this function, and it
+            // sets it as `cb_eval` for the same `C` as the `Arc<C>` it points
+            // `cb_eval_user_data` into, which nothing else writes. The params, and then the
+            // context made from them, hold that `Arc` until `llama_free` has returned, and
+            // never give it out. So any `Arc` the caller kept is not the only one, and
+            // `Arc::get_mut` on it fails: there is no `&mut C`.
+            let callback = &*(user_data as *const C);
+            // SAFETY: llama.cpp neither frees nor changes the tensor until this returns.
+            let info = EvalTensorInfo::new(&*tensor);
+            if ask {
+                return callback.wants_tensor(&info);
+            }
+            // SAFETY: llama.cpp isn't asking, so it has computed the tensor.
+            callback.tensor_computed(&EvalTensor::new(info));
+            // `false` would stop computing the graph.
+            true
+        }
+
+        self.context_params.cb_eval = Some(trampoline::<C>);
+        self.context_params.cb_eval_user_data = Arc::as_ptr(&callback).cast_mut().cast::<c_void>();
+        self.eval_callback = Some(callback);
+        self
     }
 
     /// Set the number of recurrent-state rollback snapshots per sequence.
@@ -494,12 +537,12 @@ impl LlamaContextParams {
     /// # Examples
     ///
     /// ```rust
-    /// # use llama_cpp_2::context::params::{LlamaContextParams, KvCacheType};
-    /// let params = LlamaContextParams::default().with_type_k(KvCacheType::Q4_0);
-    /// assert_eq!(params.type_k(), KvCacheType::Q4_0);
+    /// # use llama_cpp_2::{context::params::LlamaContextParams, ggml_type::GgmlType};
+    /// let params = LlamaContextParams::default().with_type_k(GgmlType::Q4_0);
+    /// assert_eq!(params.type_k(), GgmlType::Q4_0);
     /// ```
     #[must_use]
-    pub fn with_type_k(mut self, type_k: KvCacheType) -> Self {
+    pub fn with_type_k(mut self, type_k: GgmlType) -> Self {
         self.context_params.type_k = type_k.into();
         self
     }
@@ -514,8 +557,8 @@ impl LlamaContextParams {
     /// let _ = params.type_k();
     /// ```
     #[must_use]
-    pub fn type_k(&self) -> KvCacheType {
-        KvCacheType::from(self.context_params.type_k)
+    pub fn type_k(&self) -> GgmlType {
+        GgmlType::from(self.context_params.type_k)
     }
 
     /// Set the KV cache data type for V
@@ -523,12 +566,12 @@ impl LlamaContextParams {
     /// # Examples
     ///
     /// ```rust
-    /// # use llama_cpp_2::context::params::{LlamaContextParams, KvCacheType};
-    /// let params = LlamaContextParams::default().with_type_v(KvCacheType::Q4_1);
-    /// assert_eq!(params.type_v(), KvCacheType::Q4_1);
+    /// # use llama_cpp_2::{context::params::LlamaContextParams, ggml_type::GgmlType};
+    /// let params = LlamaContextParams::default().with_type_v(GgmlType::Q4_1);
+    /// assert_eq!(params.type_v(), GgmlType::Q4_1);
     /// ```
     #[must_use]
-    pub fn with_type_v(mut self, type_v: KvCacheType) -> Self {
+    pub fn with_type_v(mut self, type_v: GgmlType) -> Self {
         self.context_params.type_v = type_v.into();
         self
     }
@@ -543,8 +586,8 @@ impl LlamaContextParams {
     /// let _ = params.type_v();
     /// ```
     #[must_use]
-    pub fn type_v(&self) -> KvCacheType {
-        KvCacheType::from(self.context_params.type_v)
+    pub fn type_v(&self) -> GgmlType {
+        GgmlType::from(self.context_params.type_v)
     }
 
     /// Set whether embeddings are enabled
