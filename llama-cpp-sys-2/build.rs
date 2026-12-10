@@ -1297,9 +1297,7 @@ fn main() {
             || target_triple.contains("dragonfly")
         {
             Some("gomp")
-        } else if target_triple.contains("freebsd")
-            || target_triple.contains("openbsd")
-        {
+        } else if target_triple.contains("freebsd") || target_triple.contains("openbsd") {
             Some("omp")
         } else {
             None
@@ -1337,7 +1335,9 @@ fn main() {
                 }
             }
         }
-        TargetOs::Linux | TargetOs::Bsd(BSDVariant::NetBSD) | TargetOs::Bsd(BSDVariant::DragonFlyBSD) => {
+        TargetOs::Linux
+        | TargetOs::Bsd(BSDVariant::NetBSD)
+        | TargetOs::Bsd(BSDVariant::DragonFlyBSD) => {
             if cfg!(feature = "static-stdcxx") {
                 emit_compiler_static_archive_search_path("libstdc++.a");
                 println!("cargo:rustc-link-lib=static=stdc++");
