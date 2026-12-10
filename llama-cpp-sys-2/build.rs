@@ -104,16 +104,6 @@ fn parse_target_os() -> Result<(TargetOs, String), String> {
     }
 }
 
-fn get_cargo_target_dir() -> Result<PathBuf, Box<dyn std::error::Error>> {
-    let out_dir = env::var("OUT_DIR")?;
-    let path = PathBuf::from(out_dir);
-    let target_dir = path
-        .ancestors()
-        .nth(3)
-        .ok_or("OUT_DIR is not deep enough")?;
-    Ok(target_dir.to_path_buf())
-}
-
 /// Filename prefix used for libraries on this platform.
 ///
 /// This is similar to [`std::env::consts::DLL_PREFIX`].
@@ -176,32 +166,6 @@ fn lib_name(path: &Path) -> &str {
     let stem = path.file_stem().unwrap();
     let stem_str = stem.to_str().unwrap();
     stem_str.strip_prefix("lib").unwrap_or(stem_str)
-}
-
-fn extract_lib_assets(out_dir: &Path, target_os: &TargetOs) -> Vec<PathBuf> {
-    let shared_libs_dir = match target_os {
-        TargetOs::Windows(_) => "bin",
-        _ => "lib",
-    };
-    let libs_dir = out_dir.join(shared_libs_dir);
-    let pattern = libs_dir.join(format!(
-        "{}*{}",
-        lib_prefix(target_os, true),
-        lib_suffix(target_os, true)
-    ));
-    debug_log!("Extract lib assets {}", pattern.display());
-    let mut files = Vec::new();
-
-    for entry in glob(pattern.to_str().unwrap()).unwrap() {
-        match entry {
-            Ok(path) => {
-                files.push(path);
-            }
-            Err(e) => eprintln!("cargo:warning=error={}", e),
-        }
-    }
-
-    files
 }
 
 fn library_file_exists(
@@ -434,7 +398,6 @@ fn main() {
         parse_target_os().unwrap_or_else(|t| panic!("Failed to parse target os {t}"));
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
 
-    let target_dir = get_cargo_target_dir().unwrap();
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").expect("Failed to get CARGO_MANIFEST_DIR");
     let llama_src = Path::new(&manifest_dir).join("llama.cpp");
     let build_shared_libs = cfg!(feature = "dynamic-link");
@@ -464,7 +427,6 @@ fn main() {
 
     debug_log!("TARGET: {}", target_triple);
     debug_log!("CARGO_MANIFEST_DIR: {}", manifest_dir);
-    debug_log!("TARGET_DIR: {}", target_dir.display());
     debug_log!("OUT_DIR: {}", out_dir.display());
     debug_log!("BUILD_SHARED: {}", build_shared_libs);
 
@@ -1379,36 +1341,5 @@ fn main() {
             // Emscripten handles all C++ stdlib linking internally via emcc.
         }
         _ => (),
-    }
-
-    // copy DLLs to target
-    if build_shared_libs {
-        let libs_assets = extract_lib_assets(&out_dir, &target_os);
-        for asset in libs_assets {
-            let asset_clone = asset.clone();
-            let filename = asset_clone.file_name().unwrap();
-            let filename = filename.to_str().unwrap();
-            let dst = target_dir.join(filename);
-            debug_log!("HARD LINK {} TO {}", asset.display(), dst.display());
-            if !dst.exists() {
-                std::fs::hard_link(asset.clone(), dst).unwrap();
-            }
-
-            // Copy DLLs to examples as well
-            if target_dir.join("examples").exists() {
-                let dst = target_dir.join("examples").join(filename);
-                debug_log!("HARD LINK {} TO {}", asset.display(), dst.display());
-                if !dst.exists() {
-                    std::fs::hard_link(asset.clone(), dst).unwrap();
-                }
-            }
-
-            // Copy DLLs to target/profile/deps as well for tests
-            let dst = target_dir.join("deps").join(filename);
-            debug_log!("HARD LINK {} TO {}", asset.display(), dst.display());
-            if !dst.exists() {
-                std::fs::hard_link(asset.clone(), dst).unwrap();
-            }
-        }
     }
 }
