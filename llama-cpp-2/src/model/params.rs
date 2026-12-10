@@ -260,8 +260,11 @@ impl LlamaModelParams {
 
 impl LlamaModelParams {
     /// Adds buffer type overides to move all mixture-of-experts layers to CPU.
+    ///
+    /// The pattern matches llama.cpp's `LLM_FFN_EXPS_REGEX` (`common/common.h`), including the
+    /// fused `ffn_gate_up_exps` tensors some architectures use.
     pub fn add_cpu_moe_override(self: Pin<&mut Self>) {
-        self.add_cpu_buft_override(c"\\.ffn_(up|down|gate)_(ch|)exps");
+        self.add_cpu_buft_override(c"\\.ffn_(up|down|gate|gate_up)_(ch|)exps");
     }
 
     /// Appends a buffer type override to the model parameters, to move layers matching pattern to CPU.
@@ -754,7 +757,7 @@ mod tests {
         params.as_mut().add_cpu_moe_override();
         assert_eq!(
             params.tensor_buft_override_patterns(),
-            vec!["\\.ffn_(up|down|gate)_(ch|)exps".to_owned()],
+            vec!["\\.ffn_(up|down|gate|gate_up)_(ch|)exps".to_owned()],
         );
     }
 
