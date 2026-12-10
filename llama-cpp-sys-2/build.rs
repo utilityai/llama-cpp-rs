@@ -558,6 +558,18 @@ fn main() {
         }
     }
 
+    // Compile our patched `ggml-metal-device.m`, see `update-patches`. Our
+    // script includes the user's `CMAKE_PROJECT_INCLUDE` (if any) first.
+    println!("cargo:rerun-if-changed={manifest_dir}/patches");
+    println!("cargo:rerun-if-env-changed=CMAKE_PROJECT_INCLUDE");
+    if let Ok(user_include) = env::var("CMAKE_PROJECT_INCLUDE") {
+        config.define("LLAMA_RS_USER_PROJECT_INCLUDE", user_include);
+    }
+    config.define(
+        "CMAKE_PROJECT_INCLUDE",
+        format!("{manifest_dir}/patches/allow-placing-model-in-static.cmake").replace('\\', "/"),
+    );
+
     // Also forward GGML_ environment variables as CMake cache entries, so a
     // downstream can toggle any ggml build option without patching this build
     // script. For example `GGML_CPU_REPACK=OFF` keeps Q4_0 weights in their

@@ -3,3 +3,4 @@ llama-cpp-sys-2/src/ggml.rs linguist-generated
 llama-cpp-sys-2/src/gguf.rs linguist-generated
 llama-cpp-sys-2/src/llama.rs linguist-generated
 llama-cpp-sys-2/src/mtmd.rs linguist-generated
+llama-cpp-sys-2/patches/ggml-metal-device.m linguist-generated
