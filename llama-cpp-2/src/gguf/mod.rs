@@ -154,6 +154,24 @@ impl GgufContext {
     pub fn n_tensors(&self) -> i64 {
         unsafe { llama_cpp_sys_2::gguf_get_n_tensors(self.ctx.as_ptr()) }
     }
+
+    /// Return the name of the tensor at the given index, or `None` if out of range.
+    pub fn tensor_name(&self, idx: i64) -> Option<&str> {
+        if !(0..self.n_tensors()).contains(&idx) {
+            return None;
+        }
+        let ptr = unsafe { llama_cpp_sys_2::gguf_get_tensor_name(self.ctx.as_ptr(), idx) };
+        unsafe { CStr::from_ptr(ptr).to_str().ok() }
+    }
+
+    /// Return the size in bytes of the data of the tensor at the given index,
+    /// or `None` if out of range.
+    pub fn tensor_size(&self, idx: i64) -> Option<usize> {
+        if !(0..self.n_tensors()).contains(&idx) {
+            return None;
+        }
+        Some(unsafe { llama_cpp_sys_2::gguf_get_tensor_size(self.ctx.as_ptr(), idx) })
+    }
 }
 
 impl Default for GgufContext {
