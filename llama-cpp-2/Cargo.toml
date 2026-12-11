@@ -61,9 +61,6 @@ llama-cpp-sys-2 = { path = "../llama-cpp-sys-2", version = "0.1.162", default-fe
     "metal",
 ] }
 
-[lints]
-workspace = true
-
 [package.metadata.docs.rs]
 features = ["sampler"]
 
