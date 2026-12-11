@@ -14,6 +14,9 @@
 //!
 //! - `cuda` enables CUDA gpu support.
 //! - `sampler` adds the [`context::sample::sampler`] struct for a more rusty way of sampling.
+#![warn(missing_docs)]
+#![warn(missing_debug_implementations)]
+
 use std::ffi::{c_char, CStr, CString, NulError};
 use std::fmt::Debug;
 use std::num::NonZeroI32;
@@ -619,7 +622,7 @@ pub fn send_logs_to_tracing(options: LogOptions) {
     ) as *const _;
 
     let ggml_heap_state = Box::as_ref(
-        GGML_STATE.get_or_init(|| Box::new(log::State::new(log::Module::GGML, options))),
+        GGML_STATE.get_or_init(|| Box::new(log::State::new(log::Module::Ggml, options))),
     ) as *const _;
 
     unsafe {

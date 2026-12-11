@@ -25,14 +25,13 @@ jobs:
       - name: Install Compile Deps
         env:
           DEBIAN_FRONTEND: noninteractive
-        run:
-          sudo apt-get update && sudo apt-get install -y build-essential curl libssl-dev libclang-dev pkg-config cmake git
+        run: sudo apt-get update && sudo apt-get install -y build-essential curl libssl-dev libclang-dev pkg-config cmake git
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
       - name: Clippy
-        run: cargo clippy -vv
+        run: cargo clippy -- --deny warnings
       - name: Fmt
         run: cargo fmt --check
       - name: Build
@@ -69,8 +68,7 @@ jobs:
       - name: Install Compile Deps
         env:
           DEBIAN_FRONTEND: noninteractive
-        run:
-          sudo apt-get update && sudo apt-get install -y build-essential curl libssl-dev libclang-dev pkg-config cmake git ccache
+        run: sudo apt-get update && sudo apt-get install -y build-essential curl libssl-dev libclang-dev pkg-config cmake git ccache
       - name: Install CUDA Toolkit
         run: |
           curl -fsSLO https://developer.download.nvidia.com/compute/cuda/repos/${{ matrix.cuda-repo }}/cuda-keyring_1.1-1_all.deb
