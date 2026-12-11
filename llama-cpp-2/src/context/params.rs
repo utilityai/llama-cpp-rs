@@ -1,6 +1,16 @@
 //! A safe wrapper around `llama_context_params`.
 mod get_set;
 
+use std::fmt::{self, Debug, Formatter};
+use std::panic::{RefUnwindSafe, UnwindSafe};
+
+/// A closure for llama.cpp to call as a context's `cb_eval`.
+pub(crate) type EvalCallback = dyn Fn(*mut llama_cpp_sys_2::ggml_tensor, bool) -> bool
+    + Send
+    + Sync
+    + UnwindSafe
+    + RefUnwindSafe;
+
 /// A rusty wrapper around `rope_scaling_type`.
 #[repr(i8)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -292,7 +302,6 @@ impl From<llama_cpp_sys_2::ggml_type> for KvCacheType {
 ///
 /// assert_eq!(ctx_params.n_ctx(), NonZeroU32::new(2048));
 /// ```
-#[derive(Debug, Clone)]
 #[allow(
     missing_docs,
     clippy::struct_excessive_bools,
@@ -300,9 +309,21 @@ impl From<llama_cpp_sys_2::ggml_type> for KvCacheType {
 )]
 pub struct LlamaContextParams {
     pub(crate) context_params: llama_cpp_sys_2::llama_context_params,
+    /// What `context_params.cb_eval_user_data` points to, kept for the context to take.
+    pub(crate) eval_callback: Option<Box<EvalCallback>>,
 }
 
-/// SAFETY: we do not currently allow setting or reading the pointers that cause this to not be automatically send or sync.
+impl Debug for LlamaContextParams {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LlamaContextParams")
+            .field("context_params", &self.context_params)
+            .field("eval_callback", &self.eval_callback.is_some())
+            .finish()
+    }
+}
+
+/// SAFETY: we do not currently allow setting or reading the pointers that cause this to not be automatically send or sync,
+/// except `cb_eval_user_data`, which points to the eval callback, itself `Send + Sync`.
 unsafe impl Send for LlamaContextParams {}
 unsafe impl Sync for LlamaContextParams {}
 
@@ -317,6 +338,41 @@ unsafe impl Sync for LlamaContextParams {}
 impl Default for LlamaContextParams {
     fn default() -> Self {
         let context_params = unsafe { llama_cpp_sys_2::llama_context_default_params() };
-        Self { context_params }
+        Self {
+            context_params,
+            eval_callback: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ptr;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    /// This says the most when Miri runs it, under Tree Borrows:
+    /// `MIRIFLAGS=-Zmiri-tree-borrows cargo +nightly miri test -p llama-cpp-2 --lib context::params::tests`
+    #[test]
+    fn eval_callback_can_change_what_it_owns_wherever_its_box_is_moved() {
+        let calls = AtomicUsize::new(0);
+        // Not from `default()`: that calls llama.cpp, where Miri can't follow.
+        let params = LlamaContextParams {
+            // SAFETY: zero is a value of every field.
+            context_params: unsafe { std::mem::zeroed() },
+            eval_callback: None,
+        }
+        .with_eval_callback(move |_tensor, _ask| calls.fetch_add(1, Ordering::Relaxed) == 1);
+        let raw = params.context_params;
+        // SAFETY: the box is kept until after the last call, and the closure doesn't
+        // touch the tensor.
+        let call = || unsafe { raw.cb_eval.unwrap()(ptr::null_mut(), true, raw.cb_eval_user_data) };
+
+        assert!(!call());
+        // A context takes the box from the params like this.
+        let kept = params.eval_callback;
+        assert!(call());
+        drop(kept);
     }
 }
