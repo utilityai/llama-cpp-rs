@@ -46,6 +46,15 @@ struct llama_sampler * llama_rs_sampler_init_grammar_lazy_patterns(
 
 llama_rs_status llama_rs_sampler_accept(struct llama_sampler * sampler, llama_token token);
 
+// A second model that shares the devices of the main model, e.g. a draft model (mirrors common_fit_extra_model).
+// shares_model means its weights are already counted in the main model, as for an MTP context.
+struct llama_rs_fit_extra_model {
+    const char * path_model;
+    struct llama_model_params * mparams;
+    struct llama_context_params * cparams;
+    bool shares_model;
+};
+
 // Fit model/context params to device memory (wraps llama.cpp's common_fit_params).
 // Returns common_params_fit_status as an int: 0 = success, 1 = failure, 2 = error.
 int llama_rs_fit_params(
@@ -56,7 +65,7 @@ int llama_rs_fit_params(
     struct llama_model_tensor_buft_override * tensor_buft_overrides,
     size_t * margins,
     uint32_t n_ctx_min,
-    const void * extra,
+    const struct llama_rs_fit_extra_model * extra,
     enum ggml_log_level log_level);
 
 void llama_rs_memory_breakdown_print(const struct llama_context * ctx);

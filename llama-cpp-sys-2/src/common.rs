@@ -54,6 +54,14 @@ extern "C" {
         token: llama_token,
     ) -> llama_rs_status;
 }
+#[repr(C)]
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub struct llama_rs_fit_extra_model {
+    pub path_model: *const ::std::os::raw::c_char,
+    pub mparams: *mut llama_model_params,
+    pub cparams: *mut llama_context_params,
+    pub shares_model: bool,
+}
 extern "C" {
     pub fn llama_rs_fit_params(
         path_model: *const ::std::os::raw::c_char,
@@ -63,7 +71,7 @@ extern "C" {
         tensor_buft_overrides: *mut llama_model_tensor_buft_override,
         margins: *mut usize,
         n_ctx_min: u32,
-        extra: *const ::std::os::raw::c_void,
+        extra: *const llama_rs_fit_extra_model,
         log_level: ggml_log_level,
     ) -> ::std::os::raw::c_int;
 }
