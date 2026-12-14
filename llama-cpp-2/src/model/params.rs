@@ -22,14 +22,14 @@ pub struct FitResult {
 /// draft model. Its memory is laid out on the main model's devices and measured at the main
 /// model's context size.
 #[cfg(feature = "common")]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub struct FitExtraModel<'a> {
     /// Path to the extra model's GGUF file.
     pub model_path: &'a CStr,
     /// The extra model's parameters, as it will be loaded.
-    pub params: &'a LlamaModelParams,
-    /// The extra model's context parameters; `n_ctx` follows the main model's context.
-    pub context_params: &'a LlamaContextParams,
+    pub params: &'a mut LlamaModelParams,
+    /// The extra model's context parameters; the fit sets `n_ctx` to the main model's context.
+    pub context_params: &'a mut LlamaContextParams,
     /// The weights are already counted in the main model, as for an MTP context of the same model.
     pub shares_model: bool,
 }
@@ -417,18 +417,12 @@ impl LlamaModelParams {
         self.params.tensor_split = null::<f32>();
         self.params.tensor_buft_overrides = null();
 
-        // The fit only measures the extra model and sets its `n_ctx`, so hand it copies.
-        let mut extra_params = extra.map(|e| (e.params.params, e.context_params.context_params));
-        let extra_model = extra
-            .zip(extra_params.as_mut())
-            .map(
-                |(e, (mparams, cparams))| llama_cpp_sys_2::llama_rs_fit_extra_model {
-                    path_model: e.model_path.as_ptr(),
-                    mparams,
-                    cparams,
-                    shares_model: e.shares_model,
-                },
-            );
+        let extra_model = extra.map(|e| llama_cpp_sys_2::llama_rs_fit_extra_model {
+            path_model: e.model_path.as_ptr(),
+            mparams: &raw mut e.params.params,
+            cparams: &raw mut e.context_params.context_params,
+            shares_model: e.shares_model,
+        });
 
         let status = unsafe {
             llama_cpp_sys_2::llama_rs_fit_params(

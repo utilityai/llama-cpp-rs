@@ -46,8 +46,7 @@ struct llama_sampler * llama_rs_sampler_init_grammar_lazy_patterns(
 
 llama_rs_status llama_rs_sampler_accept(struct llama_sampler * sampler, llama_token token);
 
-// A second model that shares the devices of the main model, e.g. a draft model (mirrors common_fit_extra_model).
-// shares_model means its weights are already counted in the main model, as for an MTP context.
+// Raw C version of `common_fit_extra_model`.
 struct llama_rs_fit_extra_model {
     const char * path_model;
     struct llama_model_params * mparams;
