@@ -28,6 +28,7 @@ pub use self::mtmd::*;
 ///
 /// We could use `libc::FILE` here too, but that'd introduce a dependency that
 /// we don't really need.
+#[allow(clippy::upper_case_acronyms)]
 pub(crate) type FILE = std::os::raw::c_void;
 
 // See generate-bindings for more information on this.

@@ -69,16 +69,17 @@ log_cs!(
 
 #[derive(Clone, Copy)]
 pub(super) enum Module {
-    GGML,
+    Ggml,
     LlamaCpp,
     /// Multimodal
+    #[allow(dead_code)]
     Mtmd,
 }
 
 impl Module {
     const fn name(&self) -> &'static str {
         match self {
-            Module::GGML => "ggml",
+            Module::Ggml => "ggml",
             Module::LlamaCpp => "llama.cpp",
             Module::Mtmd => "mtmd",
         }
