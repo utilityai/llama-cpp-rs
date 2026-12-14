@@ -13,6 +13,8 @@ If our version of llama.cpp is out of date relative to ^, feel free to file a PR
 
 2. Run `cargo run --bin generate-bindings` to generate the updated bindings.
 
-3. Try to map the new APIs in `llama-cpp-sys-2/src/llama.rs` (and ideally also `llama-cpp-sys-2/src/mtmd.rs`) to rustic equivalents in `llama-cpp-2`.
+3. Run `cargo run --bin update-patches` to update our patched `ggml-metal-device.m`.
 
-4. TODO: In the future, we'll probably want to bump the version number to match, see [#1148](https://github.com/utilityai/llama-cpp-rs/issues/1148).
+4. Try to map the new APIs in `llama-cpp-sys-2/src/llama.rs` (and ideally also `llama-cpp-sys-2/src/mtmd.rs`) to rustic equivalents in `llama-cpp-2`.
+
+5. TODO: In the future, we'll probably want to bump the version number to match, see [#1148](https://github.com/utilityai/llama-cpp-rs/issues/1148).
