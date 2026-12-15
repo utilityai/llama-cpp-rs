@@ -1,5 +1,89 @@
-use super::LogOptions;
+use std::sync::OnceLock;
+
 use tracing_core::{callsite, field, identify_callsite, Interest, Kind, Metadata};
+
+pub(crate) fn init(disabled: bool) {
+    // TODO: Reinitialize the state to support calling this multiple times?
+
+    // We set up separate log states for each backend to make sure that CONT
+    // logs between them can't possibly interfere with each other.
+    //
+    // In other words, if llama.cpp emits a log without a trailing newline and
+    // calls a GGML function, the logs won't be weirdly intermixed and instead
+    // we'll llama.cpp logs will CONT previous llama.cpp logs and GGML logs
+    // will CONT previous ggml logs.
+    static LLAMA_STATE: OnceLock<Box<State>> = OnceLock::new();
+    #[cfg(feature = "mtmd")]
+    static MTMD_STATE: OnceLock<Box<State>> = OnceLock::new();
+    static GGML_STATE: OnceLock<Box<State>> = OnceLock::new();
+
+    let llama_heap_state =
+        Box::as_ref(LLAMA_STATE.get_or_init(|| Box::new(State::new(Module::LlamaCpp, disabled))))
+            as *const _;
+
+    #[cfg(feature = "mtmd")]
+    let mtmd_heap_state =
+        Box::as_ref(MTMD_STATE.get_or_init(|| Box::new(State::new(Module::Mtmd, disabled))))
+            as *const _;
+
+    let ggml_heap_state =
+        Box::as_ref(GGML_STATE.get_or_init(|| Box::new(State::new(Module::GGML, disabled))))
+            as *const _;
+
+    unsafe {
+        llama_cpp_sys_2::llama_log_set(Some(logs_to_trace), llama_heap_state as *mut _);
+
+        // There is both `mtmd_log_set` and `mtmd_helper_log_set`. We use the
+        // helper, since we don't particularly want to differentiate these
+        // two, and the helper calls the normal `mtmd_log_set` as well.
+        #[cfg(feature = "mtmd")]
+        llama_cpp_sys_2::mtmd_helper_log_set(Some(logs_to_trace), mtmd_heap_state as *mut _);
+
+        // GGML has to be set after llama since setting llama logs sets ggml logs as well.
+        llama_cpp_sys_2::ggml_log_set(Some(logs_to_trace), ggml_heap_state as *mut _);
+    }
+}
+
+extern "C" fn logs_to_trace(
+    level: llama_cpp_sys_2::ggml_log_level,
+    text: *const ::std::os::raw::c_char,
+    data: *mut ::std::os::raw::c_void,
+) {
+    // In the "fast-path" (i.e. the vast majority of logs) we want to avoid needing to take the log state
+    // lock at all. Similarly, we try to avoid any heap allocations within this function. This is accomplished
+    // by being a dummy pass-through to tracing in the normal case of DEBUG/INFO/WARN/ERROR logs that are
+    // newline terminated and limiting the slow-path of locks and/or heap allocations for other cases.
+    use std::borrow::Borrow;
+
+    let log_state = unsafe { &*(data as *const State) };
+
+    if log_state.disabled {
+        return;
+    }
+
+    // If the log level is disabled, we can just return early
+    if !log_state.is_enabled_for_level(level) {
+        log_state.update_previous_level_for_disabled_log(level);
+        return;
+    }
+
+    let text = unsafe { std::ffi::CStr::from_ptr(text) };
+    let text = text.to_string_lossy();
+    let text: &str = text.borrow();
+
+    // As best I can tell llama.cpp / ggml require all log format strings at call sites to have the '\n'.
+    // If it's missing, it means that you expect more logs via CONT (or there's a typo in the codebase). To
+    // distinguish typo from intentional support for CONT, we have to buffer until the next message comes in
+    // to know how to flush it.
+
+    if level == llama_cpp_sys_2::GGML_LOG_LEVEL_CONT {
+        log_state.cont_buffered_log(text);
+    } else if text.ends_with('\n') {
+        log_state.emit_non_cont_line(level, text);
+    } else {
+        log_state.buffer_non_cont(level, text);
+    }
+}
 
 static FIELD_NAMES: &[&str] = &["message", "module"];
 
@@ -68,7 +152,7 @@ log_cs!(
 );
 
 #[derive(Clone, Copy)]
-pub(super) enum Module {
+enum Module {
     GGML,
     LlamaCpp,
     /// Multimodal
@@ -99,8 +183,8 @@ fn meta_for_level(
     }
 }
 
-pub(super) struct State {
-    pub(super) options: LogOptions,
+struct State {
+    disabled: bool,
     module: Module,
     buffered: std::sync::Mutex<Option<(llama_cpp_sys_2::ggml_log_level, String)>>,
     previous_level: std::sync::atomic::AtomicI32,
@@ -108,9 +192,9 @@ pub(super) struct State {
 }
 
 impl State {
-    pub(super) fn new(module: Module, options: LogOptions) -> Self {
+    fn new(module: Module, disabled: bool) -> Self {
         Self {
-            options,
+            disabled,
             module,
             buffered: Default::default(),
             previous_level: Default::default(),
@@ -158,7 +242,7 @@ impl State {
     }
 
     /// Append more text to the previously buffered log. The text may or may not end with a newline.
-    pub(super) fn cont_buffered_log(&self, text: &str) {
+    fn cont_buffered_log(&self, text: &str) {
         let mut lock = self.buffered.lock().unwrap();
 
         if let Some((previous_log_level, mut buffer)) = lock.take() {
@@ -186,7 +270,7 @@ impl State {
     }
 
     /// Start buffering a message. Not the CONT log level and text is missing a newline.
-    pub(super) fn buffer_non_cont(&self, level: llama_cpp_sys_2::ggml_log_level, text: &str) {
+    fn buffer_non_cont(&self, level: llama_cpp_sys_2::ggml_log_level, text: &str) {
         debug_assert!(!text.ends_with('\n'));
         debug_assert_ne!(level, llama_cpp_sys_2::GGML_LOG_LEVEL_CONT);
 
@@ -212,7 +296,7 @@ impl State {
     }
 
     // Emit a normal unbuffered log message (not the CONT log level and the text ends with a newline).
-    pub(super) fn emit_non_cont_line(&self, level: llama_cpp_sys_2::ggml_log_level, text: &str) {
+    fn emit_non_cont_line(&self, level: llama_cpp_sys_2::ggml_log_level, text: &str) {
         debug_assert!(text.ends_with('\n'));
         debug_assert_ne!(level, llama_cpp_sys_2::GGML_LOG_LEVEL_CONT);
 
@@ -254,10 +338,7 @@ impl State {
         }
     }
 
-    pub(super) fn update_previous_level_for_disabled_log(
-        &self,
-        level: llama_cpp_sys_2::ggml_log_level,
-    ) {
+    fn update_previous_level_for_disabled_log(&self, level: llama_cpp_sys_2::ggml_log_level) {
         if level != llama_cpp_sys_2::GGML_LOG_LEVEL_CONT {
             self.previous_level
                 .store(level as i32, std::sync::atomic::Ordering::Release);
@@ -265,7 +346,7 @@ impl State {
     }
 
     /// Checks whether the given log level is enabled by the current tracing subscriber.
-    pub(super) fn is_enabled_for_level(&self, level: llama_cpp_sys_2::ggml_log_level) -> bool {
+    fn is_enabled_for_level(&self, level: llama_cpp_sys_2::ggml_log_level) -> bool {
         // CONT logs do not need to check if they are enabled.
         let level = if level == llama_cpp_sys_2::GGML_LOG_LEVEL_CONT {
             self.previous_level
@@ -281,7 +362,6 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use crate::logs_to_trace;
     use std::sync::{Arc, Mutex};
     use tracing::subscriber::DefaultGuard;
     use tracing_subscriber::util::SubscriberInitExt;
@@ -334,7 +414,7 @@ mod tests {
     #[test]
     fn cont_disabled_log() {
         let logger = create_logger(tracing::Level::INFO);
-        let mut log_state = Box::new(State::new(Module::LlamaCpp, LogOptions::default()));
+        let mut log_state = Box::new(State::new(Module::LlamaCpp, false));
         let log_ptr = log_state.as_mut() as *mut State as *mut std::os::raw::c_void;
 
         logs_to_trace(
@@ -370,7 +450,7 @@ mod tests {
     #[test]
     fn cont_enabled_log() {
         let logger = create_logger(tracing::Level::INFO);
-        let mut log_state = Box::new(State::new(Module::LlamaCpp, LogOptions::default()));
+        let mut log_state = Box::new(State::new(Module::LlamaCpp, false));
         let log_ptr = log_state.as_mut() as *mut State as *mut std::os::raw::c_void;
 
         logs_to_trace(
