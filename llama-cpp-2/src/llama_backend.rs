@@ -2,7 +2,6 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use llama_cpp_sys_2::ggml_log_level;
 use tracing::debug_span;
 
 use crate::log;
@@ -153,20 +152,6 @@ impl LlamaBackend {
     /// Does this platform support locking the model in RAM.
     pub fn supports_mlock(&self) -> bool {
         unsafe { llama_cpp_sys_2::llama_supports_mlock() }
-    }
-
-    /// Change the output of llama.cpp's logging to be voided instead of pushed to `stderr`.
-    pub fn void_logs(&mut self) {
-        unsafe extern "C" fn void_log(
-            _level: ggml_log_level,
-            _text: *const ::std::os::raw::c_char,
-            _user_data: *mut ::std::os::raw::c_void,
-        ) {
-        }
-
-        unsafe {
-            llama_cpp_sys_2::llama_log_set(Some(void_log), std::ptr::null_mut());
-        }
     }
 }
 
