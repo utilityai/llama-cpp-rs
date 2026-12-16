@@ -198,7 +198,7 @@ impl LlamaContextParams {
         // box is moved. Tree Borrows allows it to still be used after such a move. Stacked
         // Borrows disagrees if the closure changes state that it owns, which an `Fn` can
         // do through interior mutability, such as an atomic that it captured by value.
-        self.context_params.cb_eval_user_data = (&raw const *callback).cast_mut().cast::<c_void>();
+        self.context_params.cb_eval_user_data = Box::as_ptr(&callback).cast_mut().cast::<c_void>();
         self.eval_callback = Some(callback);
         self
     }
