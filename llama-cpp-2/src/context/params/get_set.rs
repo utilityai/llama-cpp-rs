@@ -144,6 +144,9 @@ impl LlamaContextParams {
     /// `true` in this case continues decoding, and `false` stops computing
     /// the graph.
     ///
+    /// In both cases the tensor pointer is only valid for the duration of the
+    /// closure.
+    ///
     /// Basically, the callback is asked whether it wants to know the computed
     /// values of a tensor, and if it does want it, then execution is
     /// scheduled such that it's paused when the value is available.
