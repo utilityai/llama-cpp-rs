@@ -346,8 +346,8 @@ mod tests {
 
     use super::*;
 
-    /// This says the most when Miri runs it, under Tree Borrows:
-    /// `MIRIFLAGS=-Zmiri-tree-borrows cargo +nightly miri test -p llama-cpp-2 --lib context::params::tests`
+    /// This says the most when Miri runs it:
+    /// `cargo +nightly miri test -p llama-cpp-2 --lib context::params::tests`
     #[test]
     fn eval_callback_can_change_what_it_owns_wherever_its_box_is_moved() {
         let mut calls = 0;
@@ -367,7 +367,7 @@ mod tests {
         let call = || unsafe { raw.cb_eval.unwrap()(ptr::null_mut(), true, raw.cb_eval_user_data) };
 
         assert!(!call());
-        // A context takes the box from the params like this.
+        // Constructing the context takes the box from the params like this.
         let kept = params.eval_callback;
         assert!(call());
         drop(kept);

@@ -208,7 +208,7 @@ impl LlamaContextParams {
             callback(tensor, ask)
         }
 
-        let mut callback = Box::new(callback);
+        self.eval_callback = Some(Box::new(callback));
         self.context_params.cb_eval = Some(cb_eval::<F>);
         // We've placed the callback on the heap in a `Box`, so it should be
         // fine to put a pointer to it here too.
@@ -216,11 +216,12 @@ impl LlamaContextParams {
         // This relies on us holding the box all the way into `LlamaContext`,
         // such that it is only free'd after the context is no longer alive.
         //
-        // Note that this fails in Miri under Stacked Borrows, because `Box`
-        // has weird interactions with that, but it should succeed under Tree
-        // Borrows.
-        self.context_params.cb_eval_user_data = Box::as_mut_ptr(&mut callback).cast::<c_void>();
-        self.eval_callback = Some(callback);
+        // Note that we have to do a little dance to extract the pointer out
+        // of the `Option`, that's not very pretty but it seems to be what
+        // Miri wants (it doesn't like us moving the callback after setting it
+        // here).
+        let callback_ptr = self.eval_callback.as_mut().unwrap();
+        self.context_params.cb_eval_user_data = Box::as_mut_ptr(callback_ptr).cast::<c_void>();
         self
     }
 
