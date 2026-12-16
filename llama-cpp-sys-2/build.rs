@@ -6,7 +6,6 @@ use std::str::FromStr as _;
 
 use cmake::Config;
 use glob::glob;
-use walkdir::DirEntry;
 
 enum WindowsVariant {
     Msvc,
@@ -18,10 +17,18 @@ enum AppleVariant {
     Other,
 }
 
+enum BSDVariant {
+    FreeBSD,
+    OpenBSD,
+    NetBSD,
+    DragonFlyBSD,
+}
+
 enum TargetOs {
     Windows(WindowsVariant),
     Apple(AppleVariant),
     Linux,
+    Bsd(BSDVariant),
     Android,
     Emscripten,
 }
@@ -81,6 +88,14 @@ fn parse_target_os() -> Result<(TargetOs, String), String> {
         Ok((TargetOs::Android, target))
     } else if target.contains("linux") {
         Ok((TargetOs::Linux, target))
+    } else if target.contains("freebsd") {
+        Ok((TargetOs::Bsd(BSDVariant::FreeBSD), target))
+    } else if target.contains("openbsd") {
+        Ok((TargetOs::Bsd(BSDVariant::OpenBSD), target))
+    } else if target.contains("netbsd") {
+        Ok((TargetOs::Bsd(BSDVariant::NetBSD), target))
+    } else if target.contains("dragonfly") {
+        Ok((TargetOs::Bsd(BSDVariant::DragonFlyBSD), target))
     } else if target.contains("emscripten") {
         Ok((TargetOs::Emscripten, target))
     } else {
@@ -88,7 +103,7 @@ fn parse_target_os() -> Result<(TargetOs, String), String> {
     }
 }
 
-fn get_cargo_target_dir() -> Result<PathBuf, Box<dyn std::error::Error>> {
+fn cargo_target_dir() -> Result<PathBuf, Box<dyn std::error::Error>> {
     let out_dir = env::var("OUT_DIR")?;
     let path = PathBuf::from(out_dir);
     let target_dir = path
@@ -124,7 +139,7 @@ fn lib_suffix(target_os: &TargetOs, shared: bool) -> &'static str {
                 ".a"
             }
         }
-        TargetOs::Linux | TargetOs::Android | TargetOs::Emscripten => {
+        TargetOs::Linux | TargetOs::Bsd(_) | TargetOs::Android | TargetOs::Emscripten => {
             if shared {
                 ".so"
             } else {
@@ -402,13 +417,6 @@ fn detect_emscripten_cmake_toolchain() -> String {
     )
 }
 
-fn is_hidden(e: &DirEntry) -> bool {
-    e.file_name()
-        .to_str()
-        .map(|s| s.starts_with('.'))
-        .unwrap_or_default()
-}
-
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
 
@@ -418,7 +426,7 @@ fn main() {
         parse_target_os().unwrap_or_else(|t| panic!("Failed to parse target os {t}"));
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
 
-    let target_dir = get_cargo_target_dir().unwrap();
+    let target_dir = cargo_target_dir().unwrap();
     let manifest_dir = env::var("CARGO_MANIFEST_DIR").expect("Failed to get CARGO_MANIFEST_DIR");
     let llama_src = Path::new(&manifest_dir).join("llama.cpp");
     let build_shared_libs = cfg!(feature = "dynamic-link");
@@ -453,28 +461,19 @@ fn main() {
     debug_log!("BUILD_SHARED: {}", build_shared_libs);
 
     // Make sure that changes to the llama.cpp project trigger a rebuild.
-    let rebuild_on_children_of = [
-        llama_src.join("src"),
-        llama_src.join("ggml/src"),
-        llama_src.join("common"),
-    ];
-    for entry in walkdir::WalkDir::new(&llama_src)
-        .into_iter()
-        .filter_entry(|e| !is_hidden(e))
-    {
-        let entry = entry.expect("Failed to obtain entry");
-        let rebuild = entry
-            .file_name()
-            .to_str()
-            .map(|f| f.starts_with("CMake"))
-            .unwrap_or_default()
-            || rebuild_on_children_of
-                .iter()
-                .any(|src_folder| entry.path().starts_with(src_folder));
-        if rebuild {
-            println!("cargo:rerun-if-changed={}", entry.path().display());
-        }
-    }
+    //
+    // Keep this in sync with the `package.include` key in `Cargo.toml`.
+    rebuild_if_changed(llama_src.join("ggml"));
+    rebuild_if_changed(llama_src.join("include"));
+    rebuild_if_changed(llama_src.join("common"));
+    rebuild_if_changed(llama_src.join("src"));
+    rebuild_if_changed(llama_src.join("tools").join("mtmd"));
+    rebuild_if_changed(llama_src.join("vendor"));
+    rebuild_if_changed(llama_src.join("convert_hf_to_gguf.py"));
+    rebuild_if_changed(llama_src.join("pocs"));
+    rebuild_if_changed(llama_src.join("CMakeLists.txt"));
+    rebuild_if_changed(llama_src.join("cmake"));
+    rebuild_if_changed(llama_src.join("tools").join("CMakeLists.txt"));
 
     // Use all available cores except 2 to
     let cmake_build_parallelism_level =
@@ -545,7 +544,9 @@ fn main() {
             "OFF"
         },
     );
-    config.define("LLAMA_CURL", "OFF");
+    // Disable find_package(OpenSSL), we don't need that since we're not
+    // buildings server.cpp.
+    config.define("LLAMA_OPENSSL", "OFF");
 
     if matches!(target_os, TargetOs::Windows(WindowsVariant::Msvc)) {
         config.cxxflag("/EHsc");
@@ -788,7 +789,7 @@ fn main() {
         config.define("LLAMA_WASM_MEM64", mem64);
     }
 
-    if matches!(target_os, TargetOs::Linux)
+    if matches!(target_os, TargetOs::Linux | TargetOs::Bsd(_))
         && target_triple.contains("aarch64")
         && target_cpu != Some("native".into())
     {
@@ -821,7 +822,10 @@ fn main() {
                     "Please install Vulkan SDK and ensure that VULKAN_SDK env variable is set",
                 );
                 let vulkan_lib_path = Path::new(&vulkan_path).join("Lib");
-                println!("cargo:rustc-link-search={}", vulkan_lib_path.display());
+                println!(
+                    "cargo:rustc-link-search=native={}",
+                    vulkan_lib_path.display()
+                );
                 println!("cargo:rustc-link-lib=vulkan-1");
 
                 // workaround for this error: "FileTracker : error FTK1011: could not create the new file tracking log file"
@@ -839,11 +843,14 @@ fn main() {
                     config.cxxflag("/FS");
                 }
             }
-            TargetOs::Linux => {
+            TargetOs::Linux | TargetOs::Bsd(_) => {
                 // If we are not using system provided vulkan SDK, add vulkan libs for linking
                 if let Ok(vulkan_path) = env::var("VULKAN_SDK") {
                     let vulkan_lib_path = Path::new(&vulkan_path).join("lib");
-                    println!("cargo:rustc-link-search={}", vulkan_lib_path.display());
+                    println!(
+                        "cargo:rustc-link-search=native={}",
+                        vulkan_lib_path.display()
+                    );
                 }
                 println!("cargo:rustc-link-lib=vulkan");
             }
@@ -1041,12 +1048,15 @@ fn main() {
     }
 
     // Search paths
-    println!("cargo:rustc-link-search={}", out_dir.join("lib").display());
     println!(
-        "cargo:rustc-link-search={}",
+        "cargo:rustc-link-search=native={}",
+        out_dir.join("lib").display()
+    );
+    println!(
+        "cargo:rustc-link-search=native={}",
         out_dir.join("lib64").display()
     );
-    println!("cargo:rustc-link-search={}", build_dir.display());
+    println!("cargo:rustc-link-search=native={}", build_dir.display());
 
     if cfg!(feature = "system-ggml") {
         // Extract library directory from CMake's found GGML package
@@ -1266,12 +1276,25 @@ fn main() {
     }
 
     // OpenMP
-    if cfg!(feature = "openmp") && target_triple.contains("gnu") {
-        if cfg!(feature = "static-openmp") {
-            emit_compiler_static_archive_search_path("libgomp.a");
-            println!("cargo:rustc-link-lib=static=gomp");
+    if cfg!(feature = "openmp") {
+        let openmp_lib = if target_triple.contains("gnu")
+            || target_triple.contains("netbsd")
+            || target_triple.contains("dragonfly")
+        {
+            Some("gomp")
+        } else if target_triple.contains("freebsd") || target_triple.contains("openbsd") {
+            Some("omp")
         } else {
-            println!("cargo:rustc-link-lib=gomp");
+            None
+        };
+
+        if let Some(lib) = openmp_lib {
+            if cfg!(feature = "static-openmp") {
+                emit_compiler_static_archive_search_path(&format!("lib{lib}.a"));
+                println!("cargo:rustc-link-lib=static={lib}");
+            } else {
+                println!("cargo:rustc-link-lib={lib}");
+            }
         }
     }
 
@@ -1297,12 +1320,22 @@ fn main() {
                 }
             }
         }
-        TargetOs::Linux => {
+        TargetOs::Linux
+        | TargetOs::Bsd(BSDVariant::NetBSD)
+        | TargetOs::Bsd(BSDVariant::DragonFlyBSD) => {
             if cfg!(feature = "static-stdcxx") {
                 emit_compiler_static_archive_search_path("libstdc++.a");
                 println!("cargo:rustc-link-lib=static=stdc++");
             } else {
                 println!("cargo:rustc-link-lib=dylib=stdc++");
+            }
+        }
+        TargetOs::Bsd(BSDVariant::FreeBSD) | TargetOs::Bsd(BSDVariant::OpenBSD) => {
+            if cfg!(feature = "static-stdcxx") {
+                emit_compiler_static_archive_search_path("libc++.a");
+                println!("cargo:rustc-link-lib=static=c++");
+            } else {
+                println!("cargo:rustc-link-lib=dylib=c++");
             }
         }
         TargetOs::Apple(ref variant) => {
@@ -1361,4 +1394,8 @@ fn main() {
             }
         }
     }
+}
+
+fn rebuild_if_changed(path: impl AsRef<Path>) {
+    println!("cargo:rerun-if-changed={}", path.as_ref().display());
 }
