@@ -1,8 +1,8 @@
-use std::borrow::Borrow;
 use std::cell::RefCell;
 use std::ffi::CStr;
 use std::ptr::null_mut;
 use std::thread::LocalKey;
+use std::{borrow::Borrow, ptr::null};
 
 use llama_cpp_sys_2::{ggml_log_level, GGML_LOG_LEVEL_NONE};
 use tracing_core::{callsite, field, identify_callsite, Interest, Kind, Metadata};
@@ -28,26 +28,21 @@ pub(crate) unsafe fn init(disabled: bool) {
         return;
     }
 
-    let llama_state: *const LocalKey<RefCell<State>> = &LLAMA_STATE;
-    let mtmd_state: *const LocalKey<RefCell<State>> = &MTMD_STATE;
-    let ggml_state: *const LocalKey<RefCell<State>> = &GGML_STATE;
-
-    // SAFETY: The logger function is correctly implemented, and the state is
-    // extracted as `&LocalKey<...>` in `logs_to_tracing` (and this is safe
-    // because it's a shared reference).
+    // SAFETY: The logger function is correct, and doesn't use the data
+    // parameter (so it's fine to pass NULL there).
     //
     // Caller upholds that nothing is concurrently accessing the logger.
     unsafe {
-        llama_cpp_sys_2::llama_log_set(Some(logs_to_tracing), llama_state.cast_mut().cast());
+        llama_cpp_sys_2::llama_log_set(Some(llama_logs_to_tracing), null_mut());
 
         // There is both `mtmd_log_set` and `mtmd_helper_log_set`. We use the
         // helper, since we don't particularly want to differentiate these
         // two, and the helper calls the normal `mtmd_log_set` as well.
         #[cfg(feature = "mtmd")]
-        llama_cpp_sys_2::mtmd_helper_log_set(Some(logs_to_tracing), mtmd_state.cast_mut().cast());
+        llama_cpp_sys_2::mtmd_helper_log_set(Some(mtmd_logs_to_tracing), null_mut());
 
         // GGML has to be set after llama since setting llama logs sets ggml logs as well.
-        llama_cpp_sys_2::ggml_log_set(Some(logs_to_tracing), ggml_state.cast_mut().cast());
+        llama_cpp_sys_2::ggml_log_set(Some(ggml_logs_to_tracing), null_mut());
     }
 }
 
@@ -74,17 +69,28 @@ thread_local! {
     static GGML_STATE: RefCell<State> = const { RefCell::new(State::new(Module::GGML)) };
 }
 
-extern "C" fn logs_to_tracing(
+extern "C" fn llama_logs_to_tracing(
     level: llama_cpp_sys_2::ggml_log_level,
     text: *const ::std::os::raw::c_char,
-    data: *mut ::std::os::raw::c_void,
+    _data: *mut ::std::os::raw::c_void,
 ) {
-    // SAFETY: The data pointer was set to this above.
-    let log_state = unsafe { &*data.cast::<LocalKey<RefCell<State>>>() };
+    LLAMA_STATE.with_borrow_mut(|state| state.emit(level, text));
+}
 
-    log_state.with_borrow_mut(|log_state| {
-        log_state.emit(level, text);
-    });
+extern "C" fn mtmd_logs_to_tracing(
+    level: llama_cpp_sys_2::ggml_log_level,
+    text: *const ::std::os::raw::c_char,
+    _data: *mut ::std::os::raw::c_void,
+) {
+    MTMD_STATE.with_borrow_mut(|state| state.emit(level, text));
+}
+
+extern "C" fn ggml_logs_to_tracing(
+    level: llama_cpp_sys_2::ggml_log_level,
+    text: *const ::std::os::raw::c_char,
+    _data: *mut ::std::os::raw::c_void,
+) {
+    GGML_STATE.with_borrow_mut(|state| state.emit(level, text));
 }
 
 static FIELD_NAMES: &[&str] = &["message", "module"];
