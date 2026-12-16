@@ -6,6 +6,7 @@ use std::marker::PhantomData;
 use std::num::NonZeroI32;
 use std::slice;
 
+use crate::context::params::EvalCallback;
 use crate::llama_batch::LlamaBatch;
 use crate::model::{LlamaLoraAdapter, LlamaModel};
 use crate::ptr::Ptr;
@@ -29,6 +30,8 @@ pub struct LlamaContext<'a> {
     pub(crate) context: Ptr<llama_cpp_sys_2::llama_context>,
     /// Backend samplers kept alive for the context's lifetime.
     _backend_samplers: Vec<(i32, LlamaSampler)>,
+    /// Kept alive for the context's `cb_eval`; dropped after `Drop` frees the context.
+    _eval_callback: Option<Box<EvalCallback>>,
     /// The context internally holds a reference to the model, which can be
     /// retrieved with `llama_get_model`.
     model: PhantomData<&'a LlamaModel>,
@@ -37,7 +40,8 @@ pub struct LlamaContext<'a> {
     data: PhantomData<Cell<()>>,
 }
 
-// SAFETY: The context itself isn't inherently bound to any particular thread.
+// SAFETY: The context itself isn't inherently bound to any particular thread,
+// and all the extra state we store (LlamaSampler, EvalCallback) is `Send` too.
 //
 // A lot of operations mutate internal state though (`ctx->synchronize()`),
 // which means that this cannot be `Sync`, see `synchronizable_ptr` below.
@@ -52,10 +56,14 @@ impl Debug for LlamaContext<'_> {
 }
 
 impl<'model> LlamaContext<'model> {
-    pub(crate) fn new(llama_context: Ptr<llama_cpp_sys_2::llama_context>) -> Self {
+    pub(crate) fn new(
+        llama_context: Ptr<llama_cpp_sys_2::llama_context>,
+        eval_callback: Option<Box<EvalCallback>>,
+    ) -> Self {
         Self {
             context: llama_context,
             _backend_samplers: Vec::new(),
+            _eval_callback: eval_callback,
             model: PhantomData,
             data: PhantomData,
         }
@@ -64,10 +72,12 @@ impl<'model> LlamaContext<'model> {
     pub(crate) fn with_samplers(
         llama_context: Ptr<llama_cpp_sys_2::llama_context>,
         backend_samplers: Vec<(i32, LlamaSampler)>,
+        eval_callback: Option<Box<EvalCallback>>,
     ) -> Self {
         Self {
             context: llama_context,
             _backend_samplers: backend_samplers,
+            _eval_callback: eval_callback,
             model: PhantomData,
             data: PhantomData,
         }
@@ -106,6 +116,10 @@ impl<'model> LlamaContext<'model> {
     ///
     /// - the returned [`std::ffi::c_int`] from llama-cpp does not fit into a i32 (this should never happen on most systems)
     pub fn decode(&mut self, batch: &mut LlamaBatch) -> Result<(), DecodeError> {
+        // N.B. [`LlamaContextParams::with_eval_callback`] relies heavily on
+        // this taking `&mut self` (which is correct anyway, the context is
+        // mutated while decoding and should not be done from multiple places
+        // at once).
         let result =
             unsafe { llama_cpp_sys_2::llama_decode(self.context.as_mut_ptr(), batch.llama_batch) };
 
