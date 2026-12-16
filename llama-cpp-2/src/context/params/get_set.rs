@@ -222,7 +222,7 @@ impl LlamaContextParams {
         // Miri wants (it doesn't like us moving the callback after setting it
         // here).
         let callback_ptr = self.eval_callback.as_mut().unwrap();
-        self.context_params.cb_eval_user_data = Box::as_mut_ptr(callback_ptr).cast::<c_void>();
+        self.context_params.cb_eval_user_data = (&raw mut **callback_ptr).cast::<c_void>();
         self
     }
 
