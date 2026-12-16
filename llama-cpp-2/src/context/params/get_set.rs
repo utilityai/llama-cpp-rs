@@ -1,6 +1,5 @@
 use std::ffi::c_void;
 use std::num::NonZeroU32;
-use std::panic::{RefUnwindSafe, UnwindSafe};
 
 use super::{
     KvCacheType, LlamaAttentionType, LlamaContextParams, LlamaContextType, LlamaPoolingType,
@@ -171,12 +170,7 @@ impl LlamaContextParams {
     #[must_use]
     pub fn with_eval_callback<F>(mut self, callback: F) -> Self
     where
-        F: Fn(*mut llama_cpp_sys_2::ggml_tensor, bool) -> bool
-            + Send
-            + Sync
-            + UnwindSafe
-            + RefUnwindSafe
-            + 'static,
+        F: Fn(*mut llama_cpp_sys_2::ggml_tensor, bool) -> bool + Send + Sync + 'static,
     {
         /// The `cb_eval` that calls an `F`.
         ///

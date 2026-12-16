@@ -2,14 +2,10 @@
 mod get_set;
 
 use std::fmt::{self, Debug, Formatter};
-use std::panic::{RefUnwindSafe, UnwindSafe};
 
 /// A closure for llama.cpp to call as a context's `cb_eval`.
-pub(crate) type EvalCallback = dyn Fn(*mut llama_cpp_sys_2::ggml_tensor, bool) -> bool
-    + Send
-    + Sync
-    + UnwindSafe
-    + RefUnwindSafe;
+pub(crate) type EvalCallback =
+    dyn Fn(*mut llama_cpp_sys_2::ggml_tensor, bool) -> bool + Send + Sync + 'static;
 
 /// A rusty wrapper around `rope_scaling_type`.
 #[repr(i8)]
