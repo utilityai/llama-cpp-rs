@@ -188,7 +188,7 @@ impl LlamaContextParams {
             // `cb_eval_user_data` into, which nothing else writes. The params, and then
             // the context made from them, keep that box until `llama_free` has returned,
             // and never give it out, so there is no `&mut F`.
-            let callback = unsafe { &*user_data.cast_const().cast::<F>() };
+            let callback = unsafe { &*user_data.cast::<F>() };
             callback(tensor, ask)
         }
 
