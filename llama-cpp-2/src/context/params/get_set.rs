@@ -130,26 +130,31 @@ impl LlamaContextParams {
         self.context_params.n_seq_max
     }
 
-    /// Set `callback` as llama.cpp's `cb_eval`, which llama.cpp calls on the decoding
-    /// thread. A context made from these params keeps the callback. A panic in it aborts
-    /// the process.
+    /// Set a callback to inspect tensors during decoding.
     ///
-    /// The callback takes a tensor and a flag, `ask`, and has two modes, the same as
-    /// `cb_eval`. In the first, when `ask` is `true`, a tensor that is not yet computed
-    /// is passed, and llama.cpp is asking whether to hand this tensor back in the second
-    /// mode once it has been computed. Return `true` to get it. In the second mode, when
-    /// `ask` is `false`, a computed tensor is passed. This is one the callback has
-    /// previously said it wanted a computed version of. Only in this second mode does
-    /// the tensor hold its computed values. Return `true` here as well, since `false`
-    /// makes llama.cpp stop computing the graph.
+    /// The callback takes a tensor and a flag `ask`, and has two modes:
     ///
-    /// The first mode is run for every tensor the graph computes, so keep it cheap.
-    /// Passing a computed tensor in the second mode requires splitting the computation
-    /// graph at that tensor, which can slow things down a lot, especially on GPU backends.
+    /// In the first mode (when `ask` is `true`) this is passed a tensor whose
+    /// value has not yet been computed, and the callback should return
+    /// whether the callback wants to know the value of the tensor once it has
+    /// been computed.
     ///
-    /// The tensor comes as the raw `ggml_tensor` that the functions of `llama-cpp-sys-2`
-    /// take. What it points to, for how long, and what may be done with it are
-    /// llama.cpp's to say. This crate makes no promise of its own about any of it.
+    /// In the second mode (when `ask` is `false`) the tensor is passed once
+    /// it has been computed, provided that it was requested above. Returning
+    /// `true` in this case continues decoding, and `false` stops computing
+    /// the graph.
+    ///
+    /// Basically, the callback is asked whether it wants to know the computed
+    /// values of a tensor, and if it does want it, then execution is
+    /// scheduled such that it's paused when the value is available.
+    ///
+    /// NOTE: This means it can be slow to unnecessarily return `true` from
+    /// this callback, especially on GPU backends. Additionally, the first
+    /// mode is run for every tensor the graph computes, so ideally you would
+    /// keep that check cheap.
+    ///
+    /// The callback is invoked on the thread that calls `llama_decode`. A
+    /// panic in the callback aborts the process.
     ///
     /// # Examples
     ///
@@ -170,35 +175,51 @@ impl LlamaContextParams {
     #[must_use]
     pub fn with_eval_callback<F>(mut self, callback: F) -> Self
     where
-        F: Fn(*mut llama_cpp_sys_2::ggml_tensor, bool) -> bool + Send + Sync + 'static,
+        // This:
+        // - Requires `Send` because `LlamaContext` is `Send`, and we want to
+        //   store it there.
+        // - Requires `'static` because the closure is used beyond this
+        //   function.
+        // - Allows `FnMut` because the callback is run on a single thread at
+        //   a time in a non-re-entrant way (`llama_decode` requires
+        //   `&mut LlamaContext`).
+        // - Doesn't require `Sync` for the same reason as above.
+        F: FnMut(*mut llama_cpp_sys_2::ggml_tensor, bool) -> bool + Send + 'static,
     {
-        /// The `cb_eval` that calls an `F`.
-        ///
         /// # Safety
         ///
-        /// Until this returns, `user_data` must point to an `F` that is not dropped and
-        /// that nothing has a `&mut` to.
-        unsafe extern "C" fn cb_eval<F: Fn(*mut llama_cpp_sys_2::ggml_tensor, bool) -> bool>(
+        /// `tensor` must be a valid pointer (which ggml should provide).
+        ///
+        /// `user_data` must point to a valid `F` that we have mutable access
+        /// to.
+        unsafe extern "C" fn cb_eval<F: FnMut(*mut llama_cpp_sys_2::ggml_tensor, bool) -> bool>(
             tensor: *mut llama_cpp_sys_2::ggml_tensor,
             ask: bool,
             user_data: *mut c_void,
         ) -> bool {
-            // SAFETY: nothing outside `with_eval_callback` can name this function, and it
-            // sets it as `cb_eval` with the same `F` as the box it points
-            // `cb_eval_user_data` into, which nothing else writes. The params, and then
-            // the context made from them, keep that box until `llama_free` has returned,
-            // and never give it out, so there is no `&mut F`.
-            let callback = unsafe { &*user_data.cast::<F>() };
+            // SAFETY: We've passed the callback data below as the closure
+            // type, and `cb_eval_user_data` is private, so we know that it's
+            // the data we set and keep alive in the `Box` until the context
+            // is destroyed.
+            //
+            // Additionally, this callback is only run on a single thread at a
+            // time, so we can safely mutate the data in the closure.
+            let callback = unsafe { &mut *user_data.cast::<F>() };
             callback(tensor, ask)
         }
 
-        let callback = Box::new(callback);
+        let mut callback = Box::new(callback);
         self.context_params.cb_eval = Some(cb_eval::<F>);
-        // This points to the closure and not to the box, so it stays right wherever the
-        // box is moved. Tree Borrows allows it to still be used after such a move. Stacked
-        // Borrows disagrees if the closure changes state that it owns, which an `Fn` can
-        // do through interior mutability, such as an atomic that it captured by value.
-        self.context_params.cb_eval_user_data = Box::as_ptr(&callback).cast_mut().cast::<c_void>();
+        // We've placed the callback on the heap in a `Box`, so it should be
+        // fine to put a pointer to it here too.
+        //
+        // This relies on us holding the box all the way into `LlamaContext`,
+        // such that it is only free'd after the context is no longer alive.
+        //
+        // Note that this fails in Miri under Stacked Borrows, because `Box`
+        // has weird interactions with that, but it should succeed under Tree
+        // Borrows.
+        self.context_params.cb_eval_user_data = Box::as_mut_ptr(&mut callback).cast::<c_void>();
         self.eval_callback = Some(callback);
         self
     }

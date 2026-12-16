@@ -40,7 +40,8 @@ pub struct LlamaContext<'a> {
     data: PhantomData<Cell<()>>,
 }
 
-// SAFETY: The context itself isn't inherently bound to any particular thread.
+// SAFETY: The context itself isn't inherently bound to any particular thread,
+// and all the extra state we store (LlamaSampler, EvalCallback) is `Send` too.
 //
 // A lot of operations mutate internal state though (`ctx->synchronize()`),
 // which means that this cannot be `Sync`, see `synchronizable_ptr` below.
@@ -115,6 +116,10 @@ impl<'model> LlamaContext<'model> {
     ///
     /// - the returned [`std::ffi::c_int`] from llama-cpp does not fit into a i32 (this should never happen on most systems)
     pub fn decode(&mut self, batch: &mut LlamaBatch) -> Result<(), DecodeError> {
+        // N.B. [`LlamaContextParams::with_eval_callback`] relies heavily on
+        // this taking `&mut self` (which is correct anyway, the context is
+        // mutated while decoding and should not be done from multiple places
+        // at once).
         let result =
             unsafe { llama_cpp_sys_2::llama_decode(self.context.as_mut_ptr(), batch.llama_batch) };
 

@@ -5,7 +5,7 @@ use std::fmt::{self, Debug, Formatter};
 
 /// A closure for llama.cpp to call as a context's `cb_eval`.
 pub(crate) type EvalCallback =
-    dyn Fn(*mut llama_cpp_sys_2::ggml_tensor, bool) -> bool + Send + Sync + 'static;
+    dyn FnMut(*mut llama_cpp_sys_2::ggml_tensor, bool) -> bool + Send + 'static;
 
 /// A rusty wrapper around `rope_scaling_type`.
 #[repr(i8)]
@@ -318,10 +318,9 @@ impl Debug for LlamaContextParams {
     }
 }
 
-/// SAFETY: we do not currently allow setting or reading the pointers that cause this to not be automatically send or sync,
-/// except `cb_eval_user_data`, which points to the eval callback, itself `Send + Sync`.
+// SAFETY: The raw pointers in `llama_context_params` are `Send`, and so is
+// the `EvalCallback` which we store too.
 unsafe impl Send for LlamaContextParams {}
-unsafe impl Sync for LlamaContextParams {}
 
 /// Default parameters for `LlamaContext`. (as defined in llama.cpp by `llama_context_default_params`)
 /// ```
@@ -344,7 +343,6 @@ impl Default for LlamaContextParams {
 #[cfg(test)]
 mod tests {
     use std::ptr;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
 
@@ -352,14 +350,17 @@ mod tests {
     /// `MIRIFLAGS=-Zmiri-tree-borrows cargo +nightly miri test -p llama-cpp-2 --lib context::params::tests`
     #[test]
     fn eval_callback_can_change_what_it_owns_wherever_its_box_is_moved() {
-        let calls = AtomicUsize::new(0);
+        let mut calls = 0;
         // Not from `default()`: that calls llama.cpp, where Miri can't follow.
         let params = LlamaContextParams {
             // SAFETY: zero is a value of every field.
             context_params: unsafe { std::mem::zeroed() },
             eval_callback: None,
         }
-        .with_eval_callback(move |_tensor, _ask| calls.fetch_add(1, Ordering::Relaxed) == 1);
+        .with_eval_callback(move |_tensor, _ask| {
+            calls += 1;
+            calls == 2
+        });
         let raw = params.context_params;
         // SAFETY: the box is kept until after the last call, and the closure doesn't
         // touch the tensor.
