@@ -173,6 +173,7 @@ impl LlamaContextParams {
     /// });
     /// ```
     #[must_use]
+    #[allow(clippy::missing_panics_doc, reason = "panic is unreachable")]
     pub fn with_eval_callback<F>(mut self, callback: F) -> Self
     where
         // This:
