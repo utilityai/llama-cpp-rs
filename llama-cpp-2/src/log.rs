@@ -10,7 +10,7 @@ use tracing::{event, event_enabled, warn, Level};
 ///
 /// Must not be called concurrently with any other llama.cpp function.
 pub(crate) unsafe fn init_void() {
-    // SAFETY: The logger function is correct, doesn't use the data
+    // SAFETY: The logger function is correct and doesn't use the data
     // parameter (so it's fine to pass NULL there).
     //
     // Caller upholds that nothing is concurrently accessing the logger.
@@ -28,7 +28,7 @@ pub(crate) unsafe fn init_void() {
 ///
 /// Must not be called concurrently with any other llama.cpp function.
 pub(crate) unsafe fn init_tracing() {
-    // SAFETY: The logger function is correct, and doesn't use the data
+    // SAFETY: The logger function is correct and doesn't use the data
     // parameter (so it's fine to pass NULL there).
     //
     // Caller upholds that nothing is concurrently accessing the logger.
