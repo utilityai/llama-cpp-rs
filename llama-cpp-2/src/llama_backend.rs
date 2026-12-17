@@ -160,6 +160,11 @@ pub struct LlamaBackend {
 
 impl LlamaBackend {
     /// A convenience function for initializing the backend.
+    ///
+    /// # Errors
+    ///
+    /// The backend can only be initialized once, which means that calling
+    /// this function twice throws an error.
     pub fn init() -> Result<Self, AlreadyInitializedError> {
         Self::builder().init()
     }
