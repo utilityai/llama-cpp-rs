@@ -67,7 +67,7 @@ impl LlamaBackendBuilder {
         // SAFETY: We're not yet initialized, and all other functionality
         // require `LlamaBackend` (which we haven't yet given out), so we know
         // that nothing else is running concurrently.
-        unsafe { log::init(!self.logs_enabled) };
+        unsafe { log::init(self.logs_enabled) };
 
         // SAFETY: This is done once, before anything else has a chance to
         // start accessing the global variables.

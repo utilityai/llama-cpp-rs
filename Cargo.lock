@@ -1190,7 +1190,6 @@ dependencies = [
  "thiserror",
  "toktrie",
  "tracing",
- "tracing-core",
  "tracing-subscriber",
 ]
 
