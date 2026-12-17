@@ -24,7 +24,7 @@ cc = "1.2.61"
 anyhow = "1.0.102"
 clap = "4.6.1"
 encoding_rs = "0.8.35"
-tracing-subscriber = { version = "0.3", features = ["json"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [workspace.lints.rust]
 missing_docs = { level = "warn" }

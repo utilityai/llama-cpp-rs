@@ -9,6 +9,7 @@ llama-cpp-2 = { path = "../../llama-cpp-2", version = "0.1.69" }
 clap = { workspace = true, features = ["derive"] }
 anyhow = { workspace = true }
 encoding_rs = { workspace = true }
+tracing-subscriber = { workspace = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 hf-hub = { workspace = true }

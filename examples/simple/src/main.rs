@@ -16,6 +16,7 @@ use llama_cpp_2::model::params::kv_overrides::ParamOverrideValue;
 use llama_cpp_2::model::params::{LlamaModelParams, LlamaSplitMode};
 use llama_cpp_2::model::LlamaModel;
 use llama_cpp_2::sampling::LlamaSampler;
+use tracing_subscriber::filter::LevelFilter;
 
 use std::ffi::CString;
 use std::io::Write;
@@ -167,10 +168,18 @@ fn main() -> Result<()> {
         list_devices,
     } = Args::parse();
 
-    if verbose {
-        // tracing_subscriber::fmt().init();
-        tracing_subscriber::fmt::init();
-    }
+    let level = if verbose {
+        LevelFilter::DEBUG
+    } else {
+        LevelFilter::INFO
+    };
+    let env_filter = tracing_subscriber::EnvFilter::builder()
+        .with_default_directive(level.into())
+        .from_env()
+        .unwrap();
+    tracing_subscriber::fmt::Subscriber::builder()
+        .with_env_filter(env_filter)
+        .init();
 
     // init LLM
     let backend = LlamaBackend::builder().with_logs_enabled(verbose).init()?;
