@@ -55,10 +55,6 @@ pub type Result<T> = std::result::Result<T, LlamaCppError>;
 /// All errors that can occur in the llama-cpp crate.
 #[derive(Debug, Eq, PartialEq, thiserror::Error)]
 pub enum LlamaCppError {
-    /// The backend was already initialized. This can generally be ignored as initializing the backend
-    /// is idempotent.
-    #[error("BackendAlreadyInitialized")]
-    BackendAlreadyInitialized,
     /// There was an error while get the chat template from model.
     #[error("{0}")]
     ChatTemplateError(#[from] ChatTemplateError),
@@ -532,25 +528,4 @@ pub fn list_llama_ggml_backend_devices() -> Vec<LlamaBackendDevice> {
         });
     }
     devices
-}
-
-/// Options to configure how llama.cpp logs are intercepted.
-#[derive(Default, Debug, Clone)]
-pub struct LogOptions {
-    disabled: bool,
-}
-
-impl LogOptions {
-    /// If enabled, logs are sent to tracing. If disabled, all logs are suppressed. Default is for
-    /// logs to be sent to tracing.
-    #[must_use]
-    pub fn with_logs_enabled(mut self, enabled: bool) -> Self {
-        self.disabled = !enabled;
-        self
-    }
-}
-
-/// Redirect llama.cpp logs into tracing.
-pub fn send_logs_to_tracing(options: LogOptions) {
-    log::init(options.disabled);
 }

@@ -2,9 +2,10 @@ use std::sync::OnceLock;
 
 use tracing_core::{callsite, field, identify_callsite, Interest, Kind, Metadata};
 
-pub(crate) fn init(disabled: bool) {
-    // TODO: Reinitialize the state to support calling this multiple times?
-
+/// # Safety
+///
+/// Must not be called concurrently with any other llama.cpp function.
+pub(crate) unsafe fn init(disabled: bool) {
     // We set up separate log states for each backend to make sure that CONT
     // logs between them can't possibly interfere with each other.
     //

@@ -9,13 +9,13 @@
 use anyhow::{anyhow, bail, Context, Result};
 use clap::Parser;
 use llama_cpp_2::context::params::LlamaContextParams;
+use llama_cpp_2::ggml_time_us;
 use llama_cpp_2::llama_backend::LlamaBackend;
 use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::params::kv_overrides::ParamOverrideValue;
 use llama_cpp_2::model::params::{LlamaModelParams, LlamaSplitMode};
 use llama_cpp_2::model::LlamaModel;
 use llama_cpp_2::sampling::LlamaSampler;
-use llama_cpp_2::{ggml_time_us, send_logs_to_tracing, LogOptions};
 
 use std::ffi::CString;
 use std::io::Write;
@@ -171,10 +171,9 @@ fn main() -> Result<()> {
         // tracing_subscriber::fmt().init();
         tracing_subscriber::fmt::init();
     }
-    send_logs_to_tracing(LogOptions::default().with_logs_enabled(verbose));
 
     // init LLM
-    let backend = LlamaBackend::init()?;
+    let backend = LlamaBackend::builder().with_logs_enabled(verbose).init()?;
 
     if list_devices {
         let devices = llama_cpp_2::list_llama_ggml_backend_devices();
