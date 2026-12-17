@@ -7,10 +7,17 @@ use tracing::debug_span;
 use crate::log;
 
 /// A builder for [`LlamaBackend`].
+///
+/// This allows configuring logging and the NUMA strategy.
+///
+/// The default is for logs to be sent to `tracing`. Note that for these logs
+/// to be visible anywhere, you have to install a `tracing` subscriber, such
+/// as with `tracing_subscriber::fmt::init()`.
 #[derive(Debug, Clone)]
 #[must_use]
 pub struct LlamaBackendBuilder {
-    logs_enabled: bool,
+    void_logging: bool,
+    stderr_logging: bool,
     numa_strategy: NumaStrategy,
 }
 
@@ -18,29 +25,42 @@ impl Default for LlamaBackendBuilder {
     #[inline]
     fn default() -> Self {
         Self {
-            logs_enabled: true,
+            void_logging: false,
+            stderr_logging: false,
             numa_strategy: NumaStrategy::DISABLED,
         }
     }
 }
 
 impl LlamaBackendBuilder {
-    /// Whether logs are sent to `tracing`, or are supressed.
+    /// Whether to install a logging callback that does nothing.
     ///
     /// This can be used as a last resort if logging is found to have has a
     /// performance impact.
     ///
-    /// Default is for logs to be sent to `tracing`.
-    ///
-    /// Note that for logs to appear, you have to install a `tracing`
-    /// subscriber, such as with `tracing_subscriber::fmt::init()`.
+    /// Default is `false`.
     #[inline]
-    pub fn with_logs_enabled(mut self, logs_enabled: bool) -> Self {
-        self.logs_enabled = logs_enabled;
+    pub fn with_void_logging(mut self, void_logging: bool) -> Self {
+        self.void_logging = void_logging;
+        self
+    }
+
+    /// Whether to use llama.cpp's default logging function, which just sends
+    /// to `stderr`.
+    ///
+    /// Default is `false`.
+    ///
+    /// If both this and `void_logging` is set, the void logger takes
+    /// precedence.
+    #[inline]
+    pub fn with_stderr_logging(mut self, stderr_logging: bool) -> Self {
+        self.stderr_logging = stderr_logging;
         self
     }
 
     /// The NUMA strategy to pass to `llama_numa_init`.
+    ///
+    /// Default is [`NumaStrategy::DISABLED`].
     #[inline]
     pub fn with_numa_strategy(mut self, numa_strategy: NumaStrategy) -> Self {
         self.numa_strategy = numa_strategy;
@@ -64,10 +84,18 @@ impl LlamaBackendBuilder {
 
         let _span = debug_span!("llama_backend_init").entered();
 
-        // SAFETY: We're not yet initialized, and all other functionality
-        // require `LlamaBackend` (which we haven't yet given out), so we know
-        // that nothing else is running concurrently.
-        unsafe { log::init(self.logs_enabled) };
+        if self.void_logging {
+            // SAFETY: We're not yet initialized, and all other functionality
+            // require `LlamaBackend` (which we haven't yet given out), so we
+            // know that nothing else is running concurrently.
+            unsafe { log::init_void() };
+        } else if self.stderr_logging {
+            // Intentionally don't do anything here.
+        } else {
+            // Default to tracing.
+            // SAFETY: Same as above.
+            unsafe { log::init_tracing() };
+        }
 
         // SAFETY: This is done once, before anything else has a chance to
         // start accessing the global variables.
@@ -99,7 +127,7 @@ impl LlamaBackendBuilder {
 ///
 /// const BACKEND: LazyLock<LlamaBackend> = LazyLock::new(|| {
 ///     // Configure the global backend, for example by disabling logging.
-///     LlamaBackend::builder().with_logs_enabled(false).init().unwrap()
+///     LlamaBackend::builder().with_void_logging(true).init().unwrap()
 /// });
 ///
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> { // Needed for process separation

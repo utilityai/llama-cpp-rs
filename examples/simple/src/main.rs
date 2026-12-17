@@ -182,7 +182,7 @@ fn main() -> Result<()> {
         .init();
 
     // init LLM
-    let backend = LlamaBackend::builder().with_logs_enabled(verbose).init()?;
+    let backend = LlamaBackend::init()?;
 
     if list_devices {
         let devices = llama_cpp_2::list_llama_ggml_backend_devices();

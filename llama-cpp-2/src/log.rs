@@ -3,27 +3,31 @@ use std::ptr::null_mut;
 
 use tracing::{event, event_enabled, warn, Level};
 
+/// Set a no-op logging callback. This is different from passing `None`
+/// as the callback, which would default to logging to stderr.
+///
 /// # Safety
 ///
 /// Must not be called concurrently with any other llama.cpp function.
-pub(crate) unsafe fn init(enabled: bool) {
-    if !enabled {
-        // Set a no-op logging callback. This is different from passing `None`
-        // as the callback, which would default to logging to stderr.
-        //
-        // SAFETY: The logger function is correct, doesn't use the data
-        // parameter (so it's fine to pass NULL there).
-        //
-        // Caller upholds that nothing is concurrently accessing the logger.
-        unsafe {
-            llama_cpp_sys_2::llama_log_set(Some(log_disabled), null_mut());
-            #[cfg(feature = "mtmd")]
-            llama_cpp_sys_2::mtmd_helper_log_set(Some(log_disabled), null_mut());
-            llama_cpp_sys_2::ggml_log_set(Some(log_disabled), null_mut());
-        }
-        return;
+pub(crate) unsafe fn init_void() {
+    // SAFETY: The logger function is correct, doesn't use the data
+    // parameter (so it's fine to pass NULL there).
+    //
+    // Caller upholds that nothing is concurrently accessing the logger.
+    unsafe {
+        llama_cpp_sys_2::llama_log_set(Some(log_disabled), null_mut());
+        #[cfg(feature = "mtmd")]
+        llama_cpp_sys_2::mtmd_helper_log_set(Some(log_disabled), null_mut());
+        llama_cpp_sys_2::ggml_log_set(Some(log_disabled), null_mut());
     }
+}
 
+/// Set a logging callback that forwards to `tracing`.
+///
+/// # Safety
+///
+/// Must not be called concurrently with any other llama.cpp function.
+pub(crate) unsafe fn init_tracing() {
     // SAFETY: The logger function is correct, and doesn't use the data
     // parameter (so it's fine to pass NULL there).
     //
