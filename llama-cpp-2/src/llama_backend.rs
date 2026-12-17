@@ -27,6 +27,9 @@ impl Default for LlamaBackendBuilder {
 impl LlamaBackendBuilder {
     /// Whether logs are sent to `tracing`, or are supressed.
     ///
+    /// This can be used as a last resort if logging is found to have has a
+    /// performance impact.
+    ///
     /// Default is for logs to be sent to `tracing`.
     ///
     /// Note that for logs to appear, you have to install a `tracing`

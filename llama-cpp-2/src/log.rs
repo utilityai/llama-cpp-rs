@@ -1,4 +1,4 @@
-use std::sync::OnceLock;
+use std::{ptr::null_mut, sync::OnceLock};
 
 use tracing_core::{callsite, field, identify_callsite, Interest, Kind, Metadata};
 
@@ -6,6 +6,22 @@ use tracing_core::{callsite, field, identify_callsite, Interest, Kind, Metadata}
 ///
 /// Must not be called concurrently with any other llama.cpp function.
 pub(crate) unsafe fn init(disabled: bool) {
+    if disabled {
+        // Set a no-op logging callback. This is different from passing `None`
+        // as the callback, which would default to logging to stderr.
+        //
+        // SAFETY: The logger function is correct, doesn't use the data
+        // parameter (so it's fine to pass NULL there), and caller upholds
+        // that nothing is concurrently accessing the global value.
+        unsafe {
+            llama_cpp_sys_2::llama_log_set(Some(log_disabled), null_mut());
+            #[cfg(feature = "mtmd")]
+            llama_cpp_sys_2::mtmd_helper_log_set(Some(log_disabled), null_mut());
+            llama_cpp_sys_2::ggml_log_set(Some(log_disabled), null_mut());
+        }
+        return;
+    }
+
     // We set up separate log states for each backend to make sure that CONT
     // logs between them can't possibly interfere with each other.
     //
@@ -19,17 +35,14 @@ pub(crate) unsafe fn init(disabled: bool) {
     static GGML_STATE: OnceLock<Box<State>> = OnceLock::new();
 
     let llama_heap_state =
-        Box::as_ref(LLAMA_STATE.get_or_init(|| Box::new(State::new(Module::LlamaCpp, disabled))))
-            as *const _;
+        Box::as_ref(LLAMA_STATE.get_or_init(|| Box::new(State::new(Module::LlamaCpp)))) as *const _;
 
     #[cfg(feature = "mtmd")]
     let mtmd_heap_state =
-        Box::as_ref(MTMD_STATE.get_or_init(|| Box::new(State::new(Module::Mtmd, disabled))))
-            as *const _;
+        Box::as_ref(MTMD_STATE.get_or_init(|| Box::new(State::new(Module::Mtmd)))) as *const _;
 
     let ggml_heap_state =
-        Box::as_ref(GGML_STATE.get_or_init(|| Box::new(State::new(Module::GGML, disabled))))
-            as *const _;
+        Box::as_ref(GGML_STATE.get_or_init(|| Box::new(State::new(Module::GGML)))) as *const _;
 
     unsafe {
         llama_cpp_sys_2::llama_log_set(Some(logs_to_trace), llama_heap_state as *mut _);
@@ -45,6 +58,14 @@ pub(crate) unsafe fn init(disabled: bool) {
     }
 }
 
+extern "C" fn log_disabled(
+    _level: llama_cpp_sys_2::ggml_log_level,
+    _text: *const ::std::os::raw::c_char,
+    _data: *mut ::std::os::raw::c_void,
+) {
+    // Intentionally a no-op
+}
+
 extern "C" fn logs_to_trace(
     level: llama_cpp_sys_2::ggml_log_level,
     text: *const ::std::os::raw::c_char,
@@ -57,10 +78,6 @@ extern "C" fn logs_to_trace(
     use std::borrow::Borrow;
 
     let log_state = unsafe { &*(data as *const State) };
-
-    if log_state.disabled {
-        return;
-    }
 
     // If the log level is disabled, we can just return early
     if !log_state.is_enabled_for_level(level) {
@@ -185,7 +202,6 @@ fn meta_for_level(
 }
 
 struct State {
-    disabled: bool,
     module: Module,
     buffered: std::sync::Mutex<Option<(llama_cpp_sys_2::ggml_log_level, String)>>,
     previous_level: std::sync::atomic::AtomicI32,
@@ -193,9 +209,8 @@ struct State {
 }
 
 impl State {
-    fn new(module: Module, disabled: bool) -> Self {
+    fn new(module: Module) -> Self {
         Self {
-            disabled,
             module,
             buffered: Default::default(),
             previous_level: Default::default(),
@@ -415,7 +430,7 @@ mod tests {
     #[test]
     fn cont_disabled_log() {
         let logger = create_logger(tracing::Level::INFO);
-        let mut log_state = Box::new(State::new(Module::LlamaCpp, false));
+        let mut log_state = Box::new(State::new(Module::LlamaCpp));
         let log_ptr = log_state.as_mut() as *mut State as *mut std::os::raw::c_void;
 
         logs_to_trace(
@@ -451,7 +466,7 @@ mod tests {
     #[test]
     fn cont_enabled_log() {
         let logger = create_logger(tracing::Level::INFO);
-        let mut log_state = Box::new(State::new(Module::LlamaCpp, false));
+        let mut log_state = Box::new(State::new(Module::LlamaCpp));
         let log_ptr = log_state.as_mut() as *mut State as *mut std::os::raw::c_void;
 
         logs_to_trace(
