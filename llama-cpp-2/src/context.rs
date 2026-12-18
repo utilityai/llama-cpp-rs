@@ -6,6 +6,7 @@ use std::marker::PhantomData;
 use std::num::NonZeroI32;
 use std::slice;
 
+use crate::context::params::EvalCallback;
 use crate::llama_batch::LlamaBatch;
 use crate::model::{LlamaLoraAdapter, LlamaModel};
 use crate::ptr::Ptr;
@@ -29,6 +30,8 @@ pub struct LlamaContext<'a> {
     pub(crate) context: Ptr<llama_cpp_sys_2::llama_context>,
     /// Backend samplers kept alive for the context's lifetime.
     _backend_samplers: Vec<(i32, LlamaSampler)>,
+    /// Kept alive for the context's `cb_eval`; dropped after `Drop` frees the context.
+    _eval_callback: Option<Box<EvalCallback>>,
     /// The context internally holds a reference to the model, which can be
     /// retrieved with `llama_get_model`.
     model: PhantomData<&'a LlamaModel>,
@@ -37,7 +40,8 @@ pub struct LlamaContext<'a> {
     data: PhantomData<Cell<()>>,
 }
 
-// SAFETY: The context itself isn't inherently bound to any particular thread.
+// SAFETY: The context itself isn't inherently bound to any particular thread,
+// and all the extra state we store (LlamaSampler, EvalCallback) is `Send` too.
 //
 // A lot of operations mutate internal state though (`ctx->synchronize()`),
 // which means that this cannot be `Sync`, see `synchronizable_ptr` below.
@@ -52,10 +56,14 @@ impl Debug for LlamaContext<'_> {
 }
 
 impl<'model> LlamaContext<'model> {
-    pub(crate) fn new(llama_context: Ptr<llama_cpp_sys_2::llama_context>) -> Self {
+    pub(crate) fn new(
+        llama_context: Ptr<llama_cpp_sys_2::llama_context>,
+        eval_callback: Option<Box<EvalCallback>>,
+    ) -> Self {
         Self {
             context: llama_context,
             _backend_samplers: Vec::new(),
+            _eval_callback: eval_callback,
             model: PhantomData,
             data: PhantomData,
         }
@@ -64,10 +72,12 @@ impl<'model> LlamaContext<'model> {
     pub(crate) fn with_samplers(
         llama_context: Ptr<llama_cpp_sys_2::llama_context>,
         backend_samplers: Vec<(i32, LlamaSampler)>,
+        eval_callback: Option<Box<EvalCallback>>,
     ) -> Self {
         Self {
             context: llama_context,
             _backend_samplers: backend_samplers,
+            _eval_callback: eval_callback,
             model: PhantomData,
             data: PhantomData,
         }
@@ -106,6 +116,10 @@ impl<'model> LlamaContext<'model> {
     ///
     /// - the returned [`std::ffi::c_int`] from llama-cpp does not fit into a i32 (this should never happen on most systems)
     pub fn decode(&mut self, batch: &mut LlamaBatch) -> Result<(), DecodeError> {
+        // N.B. [`LlamaContextParams::with_eval_callback`] relies heavily on
+        // this taking `&mut self` (which is correct anyway, the context is
+        // mutated while decoding and should not be done from multiple places
+        // at once).
         let result =
             unsafe { llama_cpp_sys_2::llama_decode(self.context.as_mut_ptr(), batch.llama_batch) };
 
@@ -475,7 +489,7 @@ impl<'model> LlamaContext<'model> {
     ///
     /// - underlying logits data is null
     pub fn candidates(&self) -> impl Iterator<Item = LlamaTokenData> + '_ {
-        (0_i32..).zip(self.get_logits()).map(|(i, logit)| {
+        (0_i32..).zip(self.logits()).map(|(i, logit)| {
             let token = LlamaToken::new(i);
             LlamaTokenData::new(token, *logit, 0_f32)
         })
@@ -512,7 +526,7 @@ impl<'model> LlamaContext<'model> {
     /// - `n_vocab` does not fit into a usize
     /// - token data returned is null
     #[must_use]
-    pub fn get_logits(&self) -> &[f32] {
+    pub fn logits(&self) -> &[f32] {
         let data = unsafe { llama_cpp_sys_2::llama_get_logits(self.synchronizable_ptr()) };
         assert!(!data.is_null(), "logits data for last token is null");
 
@@ -530,7 +544,7 @@ impl<'model> LlamaContext<'model> {
     ///
     /// - logit `i` is not initialized.
     pub fn candidates_ith(&self, i: i32) -> impl Iterator<Item = LlamaTokenData> + '_ {
-        (0_i32..).zip(self.get_logits_ith(i)).map(|(i, logit)| {
+        (0_i32..).zip(self.logits_ith(i)).map(|(i, logit)| {
             let token = LlamaToken::new(i);
             LlamaTokenData::new(token, *logit, 0_f32)
         })
@@ -559,7 +573,7 @@ impl<'model> LlamaContext<'model> {
     /// - `n_vocab` does not fit into a usize
     /// - logit `i` is not initialized.
     #[must_use]
-    pub fn get_logits_ith(&self, i: i32) -> &[f32] {
+    pub fn logits_ith(&self, i: i32) -> &[f32] {
         let data = unsafe { llama_cpp_sys_2::llama_get_logits_ith(self.synchronizable_ptr(), i) };
 
         if data.is_null() {
