@@ -1,3 +1,4 @@
+use std::ffi::c_void;
 use std::num::NonZeroU32;
 
 use super::{
@@ -127,6 +128,105 @@ impl LlamaContextParams {
     #[must_use]
     pub fn n_seq_max(&self) -> u32 {
         self.context_params.n_seq_max
+    }
+
+    /// Set a callback to inspect tensors during decoding.
+    ///
+    /// The callback takes a tensor and a flag `ask`, and has two modes:
+    ///
+    /// In the first mode (when `ask` is `true`) this is passed a tensor whose
+    /// value has not yet been computed, and the callback should return
+    /// whether the callback wants to know the value of the tensor once it has
+    /// been computed.
+    ///
+    /// In the second mode (when `ask` is `false`) the tensor is passed once
+    /// it has been computed, provided that it was requested above. Returning
+    /// `true` in this case continues decoding, and `false` stops computing
+    /// the graph.
+    ///
+    /// In both cases the tensor pointer is only valid for the duration of the
+    /// closure.
+    ///
+    /// Basically, the callback is asked whether it wants to know the computed
+    /// values of a tensor, and if it does want it, then execution is
+    /// scheduled such that it's paused when the value is available.
+    ///
+    /// NOTE: This means it can be slow to unnecessarily return `true` from
+    /// this callback, especially on GPU backends. Additionally, the first
+    /// mode is run for every tensor the graph computes, so ideally you would
+    /// keep that check cheap.
+    ///
+    /// The callback is invoked on the thread that calls `llama_decode`. A
+    /// panic in the callback aborts the process.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// # use std::sync::atomic::{AtomicUsize, Ordering};
+    /// # use std::sync::Arc;
+    /// # use llama_cpp_2::context::params::LlamaContextParams;
+    /// // Count the tensors llama.cpp asks about, and ask for none of them.
+    /// let asked = Arc::new(AtomicUsize::new(0));
+    /// let params = LlamaContextParams::default().with_eval_callback({
+    ///     let asked = Arc::clone(&asked);
+    ///     move |_tensor, _ask| {
+    ///         asked.fetch_add(1, Ordering::Relaxed);
+    ///         false
+    ///     }
+    /// });
+    /// ```
+    #[must_use]
+    #[allow(clippy::missing_panics_doc, reason = "panic is unreachable")]
+    pub fn with_eval_callback<F>(mut self, callback: F) -> Self
+    where
+        // This:
+        // - Requires `Send` because `LlamaContext` is `Send`, and we want to
+        //   store it there.
+        // - Requires `'static` because the closure is used beyond this
+        //   function.
+        // - Allows `FnMut` because the callback is run on a single thread at
+        //   a time in a non-re-entrant way (`llama_decode` requires
+        //   `&mut LlamaContext`).
+        // - Doesn't require `Sync` for the same reason as above.
+        F: FnMut(*mut llama_cpp_sys_2::ggml_tensor, bool) -> bool + Send + 'static,
+    {
+        /// # Safety
+        ///
+        /// `tensor` must be a valid pointer (which ggml should provide).
+        ///
+        /// `user_data` must point to a valid `F` that we have mutable access
+        /// to.
+        unsafe extern "C" fn cb_eval<F: FnMut(*mut llama_cpp_sys_2::ggml_tensor, bool) -> bool>(
+            tensor: *mut llama_cpp_sys_2::ggml_tensor,
+            ask: bool,
+            user_data: *mut c_void,
+        ) -> bool {
+            // SAFETY: We've passed the callback data below as the closure
+            // type, and `cb_eval_user_data` is private, so we know that it's
+            // the data we set and keep alive in the `Box` until the context
+            // is destroyed.
+            //
+            // Additionally, this callback is only run on a single thread at a
+            // time, so we can safely mutate the data in the closure.
+            let callback = unsafe { &mut *user_data.cast::<F>() };
+            callback(tensor, ask)
+        }
+
+        self.eval_callback = Some(Box::new(callback));
+        self.context_params.cb_eval = Some(cb_eval::<F>);
+        // We've placed the callback on the heap in a `Box`, so it should be
+        // fine to put a pointer to it here too.
+        //
+        // This relies on us holding the box all the way into `LlamaContext`,
+        // such that it is only free'd after the context is no longer alive.
+        //
+        // Note that we have to do a little dance to extract the pointer out
+        // of the `Option`, that's not very pretty but it seems to be what
+        // Miri wants (it doesn't like us moving the callback after setting it
+        // here).
+        let callback_ptr = self.eval_callback.as_mut().unwrap();
+        self.context_params.cb_eval_user_data = (&raw mut **callback_ptr).cast::<c_void>();
+        self
     }
 
     /// Set the number of recurrent-state rollback snapshots per sequence.
@@ -487,27 +587,6 @@ impl LlamaContextParams {
     #[must_use]
     pub fn yarn_orig_ctx(&self) -> u32 {
         self.context_params.yarn_orig_ctx
-    }
-
-    /// Set the KV cache defragmentation threshold
-    ///
-    /// # Examples
-    ///
-    /// ```rust
-    /// # use llama_cpp_2::context::params::LlamaContextParams;
-    /// let params = LlamaContextParams::default().with_defrag_thold(0.1);
-    /// assert_eq!(params.defrag_thold(), 0.1);
-    /// ```
-    #[must_use]
-    pub fn with_defrag_thold(mut self, defrag_thold: f32) -> Self {
-        self.context_params.defrag_thold = defrag_thold;
-        self
-    }
-
-    /// Get the KV cache defragmentation threshold
-    #[must_use]
-    pub fn defrag_thold(&self) -> f32 {
-        self.context_params.defrag_thold
     }
 
     /// Set the KV cache data type for K

@@ -6,6 +6,7 @@ use std::marker::PhantomData;
 use std::num::NonZeroI32;
 use std::slice;
 
+use crate::context::params::EvalCallback;
 use crate::llama_batch::LlamaBatch;
 use crate::model::{LlamaLoraAdapter, LlamaModel};
 use crate::ptr::Ptr;
@@ -15,8 +16,8 @@ use crate::token::data::LlamaTokenData;
 use crate::token::data_array::LlamaTokenDataArray;
 use crate::token::LlamaToken;
 use crate::{
-    DecodeError, EmbeddingsError, EmbeddingsSeqError, EncodeError, LlamaLoraAdapterRemoveError,
-    LlamaLoraAdapterSetError,
+    DecodeError, EmbeddingsError, EmbeddingsNextnError, EmbeddingsSeqError, EncodeError,
+    LlamaLoraAdapterRemoveError, LlamaLoraAdapterSetError,
 };
 
 pub mod kv_cache;
@@ -29,6 +30,8 @@ pub struct LlamaContext<'a> {
     pub(crate) context: Ptr<llama_cpp_sys_2::llama_context>,
     /// Backend samplers kept alive for the context's lifetime.
     _backend_samplers: Vec<(i32, LlamaSampler)>,
+    /// Kept alive for the context's `cb_eval`; dropped after `Drop` frees the context.
+    _eval_callback: Option<Box<EvalCallback>>,
     /// The context internally holds a reference to the model, which can be
     /// retrieved with `llama_get_model`.
     model: PhantomData<&'a LlamaModel>,
@@ -37,7 +40,8 @@ pub struct LlamaContext<'a> {
     data: PhantomData<Cell<()>>,
 }
 
-// SAFETY: The context itself isn't inherently bound to any particular thread.
+// SAFETY: The context itself isn't inherently bound to any particular thread,
+// and all the extra state we store (LlamaSampler, EvalCallback) is `Send` too.
 //
 // A lot of operations mutate internal state though (`ctx->synchronize()`),
 // which means that this cannot be `Sync`, see `synchronizable_ptr` below.
@@ -52,10 +56,14 @@ impl Debug for LlamaContext<'_> {
 }
 
 impl<'model> LlamaContext<'model> {
-    pub(crate) fn new(llama_context: Ptr<llama_cpp_sys_2::llama_context>) -> Self {
+    pub(crate) fn new(
+        llama_context: Ptr<llama_cpp_sys_2::llama_context>,
+        eval_callback: Option<Box<EvalCallback>>,
+    ) -> Self {
         Self {
             context: llama_context,
             _backend_samplers: Vec::new(),
+            _eval_callback: eval_callback,
             model: PhantomData,
             data: PhantomData,
         }
@@ -64,10 +72,12 @@ impl<'model> LlamaContext<'model> {
     pub(crate) fn with_samplers(
         llama_context: Ptr<llama_cpp_sys_2::llama_context>,
         backend_samplers: Vec<(i32, LlamaSampler)>,
+        eval_callback: Option<Box<EvalCallback>>,
     ) -> Self {
         Self {
             context: llama_context,
             _backend_samplers: backend_samplers,
+            _eval_callback: eval_callback,
             model: PhantomData,
             data: PhantomData,
         }
@@ -106,6 +116,10 @@ impl<'model> LlamaContext<'model> {
     ///
     /// - the returned [`std::ffi::c_int`] from llama-cpp does not fit into a i32 (this should never happen on most systems)
     pub fn decode(&mut self, batch: &mut LlamaBatch) -> Result<(), DecodeError> {
+        // N.B. [`LlamaContextParams::with_eval_callback`] relies heavily on
+        // this taking `&mut self` (which is correct anyway, the context is
+        // mutated while decoding and should not be done from multiple places
+        // at once).
         let result =
             unsafe { llama_cpp_sys_2::llama_decode(self.context.as_mut_ptr(), batch.llama_batch) };
 
@@ -220,6 +234,231 @@ impl<'model> LlamaContext<'model> {
         }
     }
 
+    /// Sets whether NextN embeddings are extracted, optionally only for output tokens.
+    pub fn set_embeddings_nextn(&mut self, enabled: bool, masked: bool) {
+        unsafe {
+            llama_cpp_sys_2::llama_set_embeddings_nextn(self.context.as_mut_ptr(), enabled, masked);
+        }
+    }
+
+    /// Selects the appended NextN head, using an offset from the model's trunk layers.
+    pub fn set_nextn_layer_offset(&mut self, offset: i32) {
+        unsafe { llama_cpp_sys_2::llama_set_nextn_layer_offset(self.context.as_mut_ptr(), offset) }
+    }
+
+    /// Gets the NextN embeddings for one token from the last decoded batch.
+    ///
+    /// Unmasked output uses the batch token index; masked output uses the same
+    /// indexing as [`Self::embeddings_ith`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the C API returns no embedding for this token.
+    pub fn embeddings_nextn_ith(&self, index: i32) -> Result<&[f32], EmbeddingsNextnError> {
+        let data = unsafe {
+            llama_cpp_sys_2::llama_get_embeddings_nextn_ith(self.synchronizable_ptr(), index)
+        };
+        if data.is_null() {
+            Err(EmbeddingsNextnError(()))
+        } else {
+            Ok(unsafe { slice::from_raw_parts(data, self.nextn_embedding_width()) })
+        }
+    }
+
+    /// Sets whether the input embeddings of the selected layer are extracted.
+    /// Layer ID `n_layer` selects the output of the last trunk layer.
+    pub fn set_embeddings_layer_inp(&mut self, layer_id: u32, enabled: bool) {
+        unsafe {
+            llama_cpp_sys_2::llama_set_embeddings_layer_inp(
+                self.context.as_mut_ptr(),
+                layer_id,
+                enabled,
+            );
+        }
+    }
+
+    /// Gets the input embeddings of a layer, extracted to host memory by the last decode.
+    ///
+    /// The buffer holds [`Self::n_batch`] rows of [`LlamaModel::n_embd`] floats.
+    /// Row `r` holds the token at batch index `r` of the last decode. Rows past
+    /// the size of that batch hold values from earlier decodes.
+    ///
+    /// # Aborts
+    ///
+    /// llama.cpp aborts the process when the layer has no host buffer. A layer
+    /// has a host buffer after a decode that ran with the layer enabled by
+    /// [`Self::set_embeddings_layer_inp`] and with device extraction disabled
+    /// (see [`Self::set_embeddings_layer_inp_dev`]).
+    ///
+    /// # Panics
+    ///
+    /// Panics if llama.cpp reports a negative embedding width.
+    #[must_use]
+    pub fn embeddings_layer_inp(&self, layer_id: u32) -> &[f32] {
+        let data = unsafe {
+            llama_cpp_sys_2::llama_get_embeddings_layer_inp(self.synchronizable_ptr(), layer_id)
+        };
+        let n_embd = unsafe { llama_cpp_sys_2::llama_model_n_embd(self.model_ptr()) };
+        let n_embd = usize::try_from(n_embd).expect("n_embd must be nonnegative");
+        let n_batch = usize::try_from(self.n_batch()).expect("n_batch fits into usize");
+
+        // llama.cpp allocates `n_embd * n_batch` floats for each enabled layer:
+        // https://github.com/ggml-org/llama.cpp/blob/171527522610996f5f0acf12334e185156ca8f44/src/llama-context.cpp#L2731-L2737
+        unsafe { slice::from_raw_parts(data, n_embd * n_batch) }
+    }
+
+    /// Sets whether enabled layer inputs are extracted to device memory instead of host memory.
+    pub fn set_embeddings_layer_inp_dev(&mut self, enabled: bool) {
+        unsafe {
+            llama_cpp_sys_2::llama_set_embeddings_layer_inp_dev(self.context.as_mut_ptr(), enabled);
+        }
+    }
+
+    /// Returns whether this context can decode embedding rows from its paired context's device buffer.
+    #[must_use]
+    pub fn supports_embedding_rows(&self) -> bool {
+        unsafe { llama_cpp_sys_2::llama_supports_embd_row(self.context.as_ptr()) }
+    }
+
+    /// Sets whether unmasked NextN embeddings are stored in device memory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the requested device buffer cannot be used. The
+    /// embeddings are then extracted to host memory.
+    pub fn set_embeddings_nextn_dev(&mut self, enabled: bool) -> Result<(), EmbeddingsNextnError> {
+        let accepted = unsafe {
+            llama_cpp_sys_2::llama_set_embeddings_nextn_dev(self.context.as_mut_ptr(), enabled)
+        };
+        if accepted {
+            Ok(())
+        } else {
+            Err(EmbeddingsNextnError(()))
+        }
+    }
+
+    /// Copies NextN device rows into `output`, starting at `first_row`.
+    ///
+    /// Copies as many complete rows as `output` holds. Floats after the last
+    /// complete row stay unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the device buffer or the row range is unavailable.
+    pub fn embeddings_nextn_rows(
+        &self,
+        first_row: u32,
+        output: &mut [f32],
+    ) -> Result<(), EmbeddingsNextnError> {
+        let rows = self.nextn_row_count(output.len());
+
+        // The row count comes from the slice length, so the copy stays inside `output`.
+        let copied = unsafe {
+            llama_cpp_sys_2::llama_get_embeddings_nextn_rows(
+                self.synchronizable_ptr(),
+                i64::from(first_row),
+                rows,
+                output.as_mut_ptr(),
+            )
+        };
+        if copied {
+            Ok(())
+        } else {
+            Err(EmbeddingsNextnError(()))
+        }
+    }
+
+    /// Copies rows from `input` into the NextN device buffer, starting at `first_row`.
+    ///
+    /// Copies as many complete rows as `input` holds. Floats after the last
+    /// complete row are ignored.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the device buffer or the row range is unavailable.
+    pub fn set_embeddings_nextn_rows(
+        &mut self,
+        first_row: u32,
+        input: &[f32],
+    ) -> Result<(), EmbeddingsNextnError> {
+        let rows = self.nextn_row_count(input.len());
+        let copied = unsafe {
+            llama_cpp_sys_2::llama_set_embeddings_nextn_rows(
+                self.context.as_mut_ptr(),
+                i64::from(first_row),
+                rows,
+                input.as_ptr(),
+            )
+        };
+        if copied {
+            Ok(())
+        } else {
+            Err(EmbeddingsNextnError(()))
+        }
+    }
+
+    /// Sets the context that supplies the state rows of extended batches (see
+    /// [`LlamaBatchExt::set_embedding_state_row`](crate::llama_batch::LlamaBatchExt::set_embedding_state_row)).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if decode does not accept state rows from `source`.
+    /// This context keeps `source` as its state source in this case too.
+    ///
+    /// # Safety
+    ///
+    /// `source` must stay alive until [`Self::clear_context_state_source`] is
+    /// called or this context is dropped. Access to both contexts must be
+    /// coordinated while they share the device buffer.
+    pub unsafe fn set_context_state_source(
+        &mut self,
+        source: &mut LlamaContext<'_>,
+    ) -> Result<(), EmbeddingsNextnError> {
+        let accepted = unsafe {
+            llama_cpp_sys_2::llama_set_ctx_state_src(
+                self.context.as_mut_ptr(),
+                source.context.as_mut_ptr(),
+            )
+        };
+        if accepted {
+            Ok(())
+        } else {
+            Err(EmbeddingsNextnError(()))
+        }
+    }
+
+    /// Removes the state source set with [`Self::set_context_state_source`].
+    pub fn clear_context_state_source(&mut self) {
+        unsafe {
+            llama_cpp_sys_2::llama_set_ctx_state_src(
+                self.context.as_mut_ptr(),
+                std::ptr::null_mut(),
+            );
+        }
+    }
+
+    /// Gets the paired context (`ctx_other`), or null when no context was paired at construction.
+    ///
+    /// The pointer is borrowed. Do not free it, and do not use it after the paired context is dropped.
+    #[must_use]
+    pub fn ctx_other_ptr(&self) -> *mut llama_cpp_sys_2::llama_context {
+        // A pointer, because a second owning `LlamaContext` would free the paired context.
+        unsafe { llama_cpp_sys_2::llama_get_ctx_other(self.context.as_mut_ptr_unsound()) }
+    }
+
+    /// The width of one NextN embedding row: the model's `n_embd_out`, also
+    /// when normal embeddings use a pooling-specific width.
+    fn nextn_embedding_width(&self) -> usize {
+        let width = unsafe { llama_cpp_sys_2::llama_model_n_embd_out(self.model_ptr()) };
+        usize::try_from(width).expect("NextN output width must be nonnegative")
+    }
+
+    /// The number of complete NextN rows in `len` floats.
+    fn nextn_row_count(&self, len: usize) -> i64 {
+        let rows = len.checked_div(self.nextn_embedding_width()).unwrap_or(0);
+        i64::try_from(rows).expect("NextN row count fits into i64")
+    }
+
     /// The correct output width for an embeddings read, keyed on the context's
     /// LIVE pooling type rather than the model's `n_embd`.
     ///
@@ -250,7 +489,7 @@ impl<'model> LlamaContext<'model> {
     ///
     /// - underlying logits data is null
     pub fn candidates(&self) -> impl Iterator<Item = LlamaTokenData> + '_ {
-        (0_i32..).zip(self.get_logits()).map(|(i, logit)| {
+        (0_i32..).zip(self.logits()).map(|(i, logit)| {
             let token = LlamaToken::new(i);
             LlamaTokenData::new(token, *logit, 0_f32)
         })
@@ -287,7 +526,7 @@ impl<'model> LlamaContext<'model> {
     /// - `n_vocab` does not fit into a usize
     /// - token data returned is null
     #[must_use]
-    pub fn get_logits(&self) -> &[f32] {
+    pub fn logits(&self) -> &[f32] {
         let data = unsafe { llama_cpp_sys_2::llama_get_logits(self.synchronizable_ptr()) };
         assert!(!data.is_null(), "logits data for last token is null");
 
@@ -305,7 +544,7 @@ impl<'model> LlamaContext<'model> {
     ///
     /// - logit `i` is not initialized.
     pub fn candidates_ith(&self, i: i32) -> impl Iterator<Item = LlamaTokenData> + '_ {
-        (0_i32..).zip(self.get_logits_ith(i)).map(|(i, logit)| {
+        (0_i32..).zip(self.logits_ith(i)).map(|(i, logit)| {
             let token = LlamaToken::new(i);
             LlamaTokenData::new(token, *logit, 0_f32)
         })
@@ -334,7 +573,7 @@ impl<'model> LlamaContext<'model> {
     /// - `n_vocab` does not fit into a usize
     /// - logit `i` is not initialized.
     #[must_use]
-    pub fn get_logits_ith(&self, i: i32) -> &[f32] {
+    pub fn logits_ith(&self, i: i32) -> &[f32] {
         let data = unsafe { llama_cpp_sys_2::llama_get_logits_ith(self.synchronizable_ptr(), i) };
 
         if data.is_null() {
