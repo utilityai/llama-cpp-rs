@@ -365,25 +365,22 @@ impl LlamaModel {
         Ok(LlamaModel { model })
     }
 
-    /// Loads a model from a C `FILE` stream that is already open. The stream
-    /// is passed as `*mut c_void` because the bindings keep `FILE` opaque.
+    /// Loads a model from a C `FILE` stream that is already open. 
+    /// 
+    /// The file stream is passed as `*mut c_void`, cast this from a pointer 
+    /// to `libc::FILE` or similar.
     ///
-    /// llama.cpp reads the GGUF data from the stream's current position and
-    /// memory-maps it through the stream's underlying file, so it never
-    /// resolves a path. The model therefore comes from exactly the file the
-    /// caller opened, which lets a caller verify a file and then load it
-    /// through the same handle, and lets a model be embedded in a larger
-    /// file. llama.cpp requires the GGUF data section to start at a file
-    /// offset aligned to 32 bytes when memory mapping is enabled.
-    ///
+    /// This is useful for avoiding TOCTOU races by opening a file descriptor
+    /// with `fopen` and doing verification etc. on that before loading the
+    /// model.
+    /// 
+    /// It may also be useful for loading in-memory models.
+    /// 
     /// # Safety
     ///
-    /// `file` must be a `FILE` pointer that is open for reading in binary
-    /// mode and was created by the C runtime llama.cpp is linked against. It
-    /// must stay open until this function returns. llama.cpp only reads the
-    /// stream during this call and the returned model does not refer to it,
-    /// so the caller can close it as soon as this function returns, and must
-    /// close it, because llama.cpp never does.
+    /// `file` must be a valid `FILE` pointer that is open for reading in 
+    /// binary mode. The pointer must stay valid for the duration of this
+    /// function call.
     ///
     /// # Errors
     ///
