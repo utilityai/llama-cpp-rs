@@ -468,20 +468,20 @@ impl LlamaModel {
         Ok(LlamaModel { model })
     }
 
-    /// Loads a model from a C `FILE` stream that is already open. 
-    /// 
-    /// The file stream is passed as `*mut c_void`, cast this from a pointer 
+    /// Loads a model from a C `FILE` stream that is already open.
+    ///
+    /// The file stream is passed as `*mut c_void`, cast this from a pointer
     /// to `libc::FILE` or similar.
     ///
     /// This is useful for avoiding TOCTOU races by opening a file descriptor
     /// with `fopen` and doing verification etc. on that before loading the
     /// model.
-    /// 
+    ///
     /// It may also be useful for loading in-memory models.
-    /// 
+    ///
     /// # Safety
     ///
-    /// `file` must be a valid `FILE` pointer that is open for reading in 
+    /// `file` must be a valid `FILE` pointer that is open for reading in
     /// binary mode. The pointer must stay valid for the duration of this
     /// function call.
     ///
