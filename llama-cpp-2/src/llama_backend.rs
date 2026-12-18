@@ -1,74 +1,178 @@
 //! Representation of an initialized llama backend
 
-use crate::LlamaCppError;
-use llama_cpp_sys_2::ggml_log_level;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering::SeqCst;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Representation of an initialized llama backend
-/// This is required as a parameter for most llama functions as the backend must be initialized
-/// before any llama functions are called. This type is proof of initialization.
+use tracing::debug_span;
+
+use crate::log;
+
+/// A builder for [`LlamaBackend`].
+///
+/// This allows configuring logging and the NUMA strategy.
+///
+/// The default is for logs to be sent to `tracing`. Note that for these logs
+/// to be visible anywhere, you have to install a `tracing` subscriber, such
+/// as with `tracing_subscriber::fmt::init()`.
+#[derive(Debug, Clone)]
+#[must_use]
+pub struct LlamaBackendBuilder {
+    void_logging: bool,
+    stderr_logging: bool,
+    numa_strategy: NumaStrategy,
+}
+
+impl Default for LlamaBackendBuilder {
+    #[inline]
+    fn default() -> Self {
+        Self {
+            void_logging: false,
+            stderr_logging: false,
+            numa_strategy: NumaStrategy::DISABLED,
+        }
+    }
+}
+
+impl LlamaBackendBuilder {
+    /// Whether to install a logging callback that does nothing.
+    ///
+    /// This can be used as a last resort if logging is found to have has a
+    /// performance impact.
+    ///
+    /// Default is `false`.
+    #[inline]
+    pub fn with_void_logging(mut self, void_logging: bool) -> Self {
+        self.void_logging = void_logging;
+        self
+    }
+
+    /// Whether to use llama.cpp's default logging function, which just sends
+    /// to `stderr`.
+    ///
+    /// Default is `false`.
+    ///
+    /// If both this and `void_logging` is set, the void logger takes
+    /// precedence.
+    #[inline]
+    pub fn with_stderr_logging(mut self, stderr_logging: bool) -> Self {
+        self.stderr_logging = stderr_logging;
+        self
+    }
+
+    /// The NUMA strategy to pass to `llama_numa_init`.
+    ///
+    /// Default is [`NumaStrategy::DISABLED`].
+    #[inline]
+    pub fn with_numa_strategy(mut self, numa_strategy: NumaStrategy) -> Self {
+        self.numa_strategy = numa_strategy;
+        self
+    }
+
+    /// Initialize the global llama.cpp state.
+    ///
+    /// # Errors
+    ///
+    /// The backend can only be initialized once, which means that calling
+    /// this function twice throws an error.
+    pub fn init(self) -> Result<LlamaBackend, AlreadyInitializedError> {
+        // Ensure initialization is only done once.
+        static INITIALIZED: AtomicBool = AtomicBool::new(false);
+        // TODO: Relax the ordering requirements here maybe?
+        match INITIALIZED.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => {}
+            Err(_) => return Err(AlreadyInitializedError(())),
+        }
+
+        let _span = debug_span!("llama_backend_init").entered();
+
+        if self.void_logging {
+            // SAFETY: We're not yet initialized, and all other functionality
+            // require `LlamaBackend` (which we haven't yet given out), so we
+            // know that nothing else is running concurrently.
+            unsafe { log::init_void() };
+        } else if self.stderr_logging {
+            // Intentionally don't do anything here.
+        } else {
+            // Default to tracing.
+            // SAFETY: Same as above.
+            unsafe { log::init_tracing() };
+        }
+
+        // SAFETY: This is done once, before anything else has a chance to
+        // start accessing the global variables.
+        unsafe { llama_cpp_sys_2::llama_backend_init() };
+
+        // SAFETY: Done right after `llama_backend_init`.
+        unsafe { llama_cpp_sys_2::llama_numa_init(self.numa_strategy.into()) };
+
+        Ok(LlamaBackend { _priv: () })
+    }
+}
+
+/// Representation of an initialized llama backend.
+///
+/// This is required as a parameter for most llama functions as the backend
+/// must be initialized before any llama functions are called.
+///
+/// This type is proof of said initialization.
+///
+/// # Examples
+///
+/// Construct a backend behind a [`LazyLock`][std::sync::LazyLock]:
+///
+/// ```
+/// use std::sync::LazyLock;
+/// use llama_cpp_2::llama_backend::LlamaBackend;
+/// use llama_cpp_2::model::LlamaModel;
+/// use llama_cpp_2::model::params::LlamaModelParams;
+///
+/// const BACKEND: LazyLock<LlamaBackend> = LazyLock::new(|| {
+///     // Configure the global backend, for example by disabling logging.
+///     LlamaBackend::builder().with_void_logging(true).init().unwrap()
+/// });
+///
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> { // Needed for process separation
+/// # let backend = &*BACKEND;
+/// # if false {
+/// // Construct models etc. from the global now-initialized backend.
+/// let model = LlamaModel::load_from_file(&BACKEND, "./model.gguf", &LlamaModelParams::default())?;
+/// # }
+/// # Ok(())
+/// # }
+/// ```
+///
+/// Initializing twice gives an error, as that would be unsound.
+///
+/// ```
+/// use llama_cpp_2::llama_backend::LlamaBackend;
+///
+/// # fn main() { // Needed for process separation
+/// // First time succeeds.
+/// assert!(LlamaBackend::init().is_ok());
+///
+/// // The second time throws an error.
+/// assert!(LlamaBackend::init().is_err());
+/// # }
+/// ```
 #[derive(Eq, PartialEq, Debug)]
-pub struct LlamaBackend {}
-
-static LLAMA_BACKEND_INITIALIZED: AtomicBool = AtomicBool::new(false);
+pub struct LlamaBackend {
+    _priv: (),
+}
 
 impl LlamaBackend {
-    /// Mark the llama backend as initialized
-    fn mark_init() -> crate::Result<()> {
-        match LLAMA_BACKEND_INITIALIZED.compare_exchange(false, true, SeqCst, SeqCst) {
-            Ok(_) => Ok(()),
-            Err(_) => Err(LlamaCppError::BackendAlreadyInitialized),
-        }
+    /// A convenience function for initializing the backend.
+    ///
+    /// # Errors
+    ///
+    /// The backend can only be initialized once, which means that calling
+    /// this function twice throws an error.
+    pub fn init() -> Result<Self, AlreadyInitializedError> {
+        Self::builder().init()
     }
 
-    /// Initialize the llama backend (without numa).
-    ///
-    /// # Examples
-    ///
-    /// ```
-    ///# use llama_cpp_2::llama_backend::LlamaBackend;
-    ///# use llama_cpp_2::LlamaCppError;
-    ///# use std::error::Error;
-    ///
-    ///# fn main() -> Result<(), Box<dyn Error>> {
-    ///
-    ///
-    /// let backend = LlamaBackend::init()?;
-    /// // the llama backend can only be initialized once
-    /// assert_eq!(Err(LlamaCppError::BackendAlreadyInitialized), LlamaBackend::init());
-    ///
-    ///# Ok(())
-    ///# }
-    /// ```
-    #[tracing::instrument(skip_all)]
-    pub fn init() -> crate::Result<LlamaBackend> {
-        Self::mark_init()?;
-        unsafe { llama_cpp_sys_2::llama_backend_init() }
-        Ok(LlamaBackend {})
-    }
-
-    /// Initialize the llama backend (with numa).
-    /// ```
-    ///# use llama_cpp_2::llama_backend::LlamaBackend;
-    ///# use std::error::Error;
-    ///# use llama_cpp_2::llama_backend::NumaStrategy;
-    ///
-    ///# fn main() -> Result<(), Box<dyn Error>> {
-    ///
-    /// let llama_backend = LlamaBackend::init_numa(NumaStrategy::MIRROR)?;
-    ///
-    ///# Ok(())
-    ///# }
-    /// ```
-    #[tracing::instrument(skip_all)]
-    pub fn init_numa(strategy: NumaStrategy) -> crate::Result<LlamaBackend> {
-        // Initialize backends first, then NUMA.
-        let this = Self::init()?;
-        unsafe {
-            llama_cpp_sys_2::llama_numa_init(llama_cpp_sys_2::ggml_numa_strategy::from(strategy));
-        }
-        Ok(this)
+    /// Construct a [`LlamaBackendBuilder`] which can be used for configuring
+    /// the initialization of the backend.
+    pub fn builder() -> LlamaBackendBuilder {
+        LlamaBackendBuilder::default()
     }
 
     /// Was the code built for a GPU backend & is a supported one available.
@@ -85,23 +189,14 @@ impl LlamaBackend {
     pub fn supports_mlock(&self) -> bool {
         unsafe { llama_cpp_sys_2::llama_supports_mlock() }
     }
-
-    /// Change the output of llama.cpp's logging to be voided instead of pushed to `stderr`.
-    pub fn void_logs(&mut self) {
-        unsafe extern "C" fn void_log(
-            _level: ggml_log_level,
-            _text: *const ::std::os::raw::c_char,
-            _user_data: *mut ::std::os::raw::c_void,
-        ) {
-        }
-
-        unsafe {
-            llama_cpp_sys_2::llama_log_set(Some(void_log), std::ptr::null_mut());
-        }
-    }
 }
 
-/// A rusty wrapper around `numa_strategy`.
+/// The backend was already initialized.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[error("the backend was already initialized")]
+pub struct AlreadyInitializedError(());
+
+/// A rusty wrapper around `ggml_numa_strategy`.
 #[derive(Debug, Eq, PartialEq, Copy, Clone)]
 pub enum NumaStrategy {
     /// The numa strategy is disabled.
@@ -155,28 +250,10 @@ impl From<NumaStrategy> for llama_cpp_sys_2::ggml_numa_strategy {
 }
 
 /// Drops the llama backend.
-/// ```
-///
-///# use llama_cpp_2::llama_backend::LlamaBackend;
-///# use std::error::Error;
-///
-///# fn main() -> Result<(), Box<dyn Error>> {
-/// let backend = LlamaBackend::init()?;
-/// drop(backend);
-/// // can be initialized again after being dropped
-/// let backend = LlamaBackend::init()?;
-///# Ok(())
-///# }
-///
-/// ```
 impl Drop for LlamaBackend {
     fn drop(&mut self) {
-        match LLAMA_BACKEND_INITIALIZED.compare_exchange(true, false, SeqCst, SeqCst) {
-            Ok(_) => {}
-            Err(_) => {
-                unreachable!("This should not be reachable as the only ways to obtain a llama backend involve marking the backend as initialized.")
-            }
-        }
+        // FIXME(madsmtm): This might be unsound, there might be models or
+        // contexts etc. still loaded while dropping the backend.
         unsafe { llama_cpp_sys_2::llama_backend_free() }
     }
 }

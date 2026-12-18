@@ -17,6 +17,8 @@ use llguidance::{Matcher, ParserFactory};
 use std::io::Write;
 
 fn main() {
+    tracing_subscriber::fmt::init();
+
     let model_path = std::env::args().nth(1).expect("Please specify model path");
     let backend = LlamaBackend::init().unwrap();
     let params = LlamaModelParams::default();

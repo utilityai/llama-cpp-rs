@@ -61,6 +61,8 @@ fn main() -> Result<()> {
         disable_gpu,
     } = Args::parse();
 
+    tracing_subscriber::fmt::init();
+
     // init LLM
     let backend = LlamaBackend::init()?;
 

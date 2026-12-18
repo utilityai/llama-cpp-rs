@@ -17,7 +17,6 @@
 use std::ffi::{c_char, CStr, CString, NulError};
 use std::fmt::Debug;
 use std::num::NonZeroI32;
-use std::sync::OnceLock;
 
 use crate::llama_batch::BatchAddError;
 use std::os::raw::c_int;
@@ -56,10 +55,6 @@ pub type Result<T> = std::result::Result<T, LlamaCppError>;
 /// All errors that can occur in the llama-cpp crate.
 #[derive(Debug, Eq, PartialEq, thiserror::Error)]
 pub enum LlamaCppError {
-    /// The backend was already initialized. This can generally be ignored as initializing the backend
-    /// is idempotent.
-    #[error("BackendAlreadyInitialized")]
-    BackendAlreadyInitialized,
     /// There was an error while get the chat template from model.
     #[error("{0}")]
     ChatTemplateError(#[from] ChatTemplateError),
@@ -533,105 +528,4 @@ pub fn list_llama_ggml_backend_devices() -> Vec<LlamaBackendDevice> {
         });
     }
     devices
-}
-
-/// Options to configure how llama.cpp logs are intercepted.
-#[derive(Default, Debug, Clone)]
-pub struct LogOptions {
-    disabled: bool,
-}
-
-impl LogOptions {
-    /// If enabled, logs are sent to tracing. If disabled, all logs are suppressed. Default is for
-    /// logs to be sent to tracing.
-    #[must_use]
-    pub fn with_logs_enabled(mut self, enabled: bool) -> Self {
-        self.disabled = !enabled;
-        self
-    }
-}
-
-extern "C" fn logs_to_trace(
-    level: llama_cpp_sys_2::ggml_log_level,
-    text: *const ::std::os::raw::c_char,
-    data: *mut ::std::os::raw::c_void,
-) {
-    // In the "fast-path" (i.e. the vast majority of logs) we want to avoid needing to take the log state
-    // lock at all. Similarly, we try to avoid any heap allocations within this function. This is accomplished
-    // by being a dummy pass-through to tracing in the normal case of DEBUG/INFO/WARN/ERROR logs that are
-    // newline terminated and limiting the slow-path of locks and/or heap allocations for other cases.
-    use std::borrow::Borrow;
-
-    let log_state = unsafe { &*(data as *const log::State) };
-
-    if log_state.options.disabled {
-        return;
-    }
-
-    // If the log level is disabled, we can just return early
-    if !log_state.is_enabled_for_level(level) {
-        log_state.update_previous_level_for_disabled_log(level);
-        return;
-    }
-
-    let text = unsafe { std::ffi::CStr::from_ptr(text) };
-    let text = text.to_string_lossy();
-    let text: &str = text.borrow();
-
-    // As best I can tell llama.cpp / ggml require all log format strings at call sites to have the '\n'.
-    // If it's missing, it means that you expect more logs via CONT (or there's a typo in the codebase). To
-    // distinguish typo from intentional support for CONT, we have to buffer until the next message comes in
-    // to know how to flush it.
-
-    if level == llama_cpp_sys_2::GGML_LOG_LEVEL_CONT {
-        log_state.cont_buffered_log(text);
-    } else if text.ends_with('\n') {
-        log_state.emit_non_cont_line(level, text);
-    } else {
-        log_state.buffer_non_cont(level, text);
-    }
-}
-
-/// Redirect llama.cpp logs into tracing.
-pub fn send_logs_to_tracing(options: LogOptions) {
-    // TODO: Reinitialize the state to support calling send_logs_to_tracing multiple times.
-
-    // We set up separate log states for each backend to make sure that CONT
-    // logs between them can't possibly interfere with each other.
-    //
-    // In other words, if llama.cpp emits a log without a trailing newline and
-    // calls a GGML function, the logs won't be weirdly intermixed and instead
-    // we'll llama.cpp logs will CONT previous llama.cpp logs and GGML logs
-    // will CONT previous ggml logs.
-    static LLAMA_STATE: OnceLock<Box<log::State>> = OnceLock::new();
-    #[cfg(feature = "mtmd")]
-    static MTMD_STATE: OnceLock<Box<log::State>> = OnceLock::new();
-    static GGML_STATE: OnceLock<Box<log::State>> = OnceLock::new();
-
-    let llama_heap_state = Box::as_ref(
-        LLAMA_STATE
-            .get_or_init(|| Box::new(log::State::new(log::Module::LlamaCpp, options.clone()))),
-    ) as *const _;
-
-    #[cfg(feature = "mtmd")]
-    let mtmd_heap_state = Box::as_ref(
-        MTMD_STATE.get_or_init(|| Box::new(log::State::new(log::Module::Mtmd, options.clone()))),
-    ) as *const _;
-
-    let ggml_heap_state = Box::as_ref(
-        GGML_STATE.get_or_init(|| Box::new(log::State::new(log::Module::GGML, options))),
-    ) as *const _;
-
-    unsafe {
-        llama_cpp_sys_2::llama_log_set(Some(logs_to_trace), llama_heap_state as *mut _);
-
-        // There is both `mtmd_log_set` and `mtmd_helper_log_set`. We use the
-        // helper, since we don't particularly want to differentiate these
-        // two, and the helper calls the normal `mtmd_log_set` as well.
-        #[cfg(feature = "mtmd")]
-        llama_cpp_sys_2::mtmd_helper_log_set(Some(logs_to_trace), mtmd_heap_state as *mut _);
-
-        // GGML has to be set after llama since setting llama logs sets ggml logs as well.
-        llama_cpp_sys_2::ggml_log_set(Some(logs_to_trace), ggml_heap_state as *mut _);
-    }
 }

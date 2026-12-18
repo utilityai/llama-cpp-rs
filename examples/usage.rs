@@ -18,6 +18,8 @@ use std::io::Write;
 
 #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
 fn main() {
+    tracing_subscriber::fmt::init();
+
     let model_path = std::env::args().nth(1).expect("Please specify model path");
     let backend = LlamaBackend::init().unwrap();
     let params = LlamaModelParams::default();

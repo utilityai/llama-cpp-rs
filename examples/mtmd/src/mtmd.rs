@@ -276,6 +276,8 @@ fn run_single_turn(
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let params = MtmdCliParams::parse();
 
+    tracing_subscriber::fmt::init();
+
     // Validate required parameters
     if !Path::new(&params.model_path).exists() {
         eprintln!("Error: Model file not found: {}", params.model_path);
