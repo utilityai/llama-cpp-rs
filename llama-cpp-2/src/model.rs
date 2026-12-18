@@ -468,6 +468,41 @@ impl LlamaModel {
         Ok(LlamaModel { model })
     }
 
+    /// Loads a model from a C `FILE` stream that is already open.
+    ///
+    /// The file stream is passed as `*mut c_void`, cast this from a pointer
+    /// to `libc::FILE` or similar.
+    ///
+    /// This is useful for avoiding TOCTOU races by opening a file descriptor
+    /// with `fopen` and doing verification etc. on that before loading the
+    /// model.
+    ///
+    /// It may also be useful for loading in-memory models.
+    ///
+    /// # Safety
+    ///
+    /// `file` must be a valid `FILE` pointer that is open for reading in
+    /// binary mode. The pointer must stay valid for the duration of this
+    /// function call.
+    ///
+    /// # Errors
+    ///
+    /// See [`LlamaModelLoadError`] for more information.
+    #[tracing::instrument(skip_all, fields(params))]
+    pub unsafe fn load_from_file_ptr(
+        _: &LlamaBackend,
+        file: *mut c_void,
+        params: &LlamaModelParams,
+    ) -> Result<Self, LlamaModelLoadError> {
+        let llama_model =
+            unsafe { llama_cpp_sys_2::llama_model_load_from_file_ptr(file, params.params) };
+
+        let model = Ptr::new(llama_model).ok_or(LlamaModelLoadError::NullResult)?;
+
+        tracing::debug!("Loaded model from an open file");
+        Ok(LlamaModel { model })
+    }
+
     /// Creates a model from GGUF metadata, without a model file.
     ///
     /// llama.cpp creates the tensors that the metadata describes, as
@@ -776,5 +811,36 @@ where
 impl Drop for LlamaModel {
     fn drop(&mut self) {
         unsafe { llama_cpp_sys_2::llama_model_free(self.model.as_mut_ptr()) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    extern "C" {
+        fn fopen(path: *const c_char, mode: *const c_char) -> *mut c_void;
+        fn fclose(stream: *mut c_void) -> c_int;
+    }
+
+    #[test]
+    fn loads_a_vocab_only_model_from_an_open_file() {
+        let backend = LlamaBackend::init().unwrap();
+        // The fixture has no tensors, so its data section is not padded to 32
+        // bytes, and llama.cpp refuses to memory-map an unaligned data section
+        // from a stream.
+        let params = LlamaModelParams::default()
+            .with_vocab_only(true)
+            .with_use_mmap(false);
+        let path = CString::new("src/gguf/ggml-vocab-bert-bge.gguf").unwrap();
+        let mode = CString::new("rb").unwrap();
+
+        let file = unsafe { fopen(path.as_ptr(), mode.as_ptr()) };
+        assert!(!file.is_null(), "Failed to open the vocab fixture");
+        let loaded = unsafe { LlamaModel::load_from_file_ptr(&backend, file, &params) };
+        assert_eq!(unsafe { fclose(file) }, 0);
+
+        let model = loaded.unwrap();
+        assert!(model.n_vocab() > 0);
     }
 }
