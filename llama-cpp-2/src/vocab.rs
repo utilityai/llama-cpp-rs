@@ -318,6 +318,10 @@ impl<'model> LlamaVocab<'model> {
         remove_special: bool,
         unparse_special: bool,
     ) -> Vec<u8> {
+        // `tokens.len() * 2 - 1` below underflows for an empty slice.
+        if tokens.is_empty() {
+            return Vec::new();
+        }
         let tokens_estimation = std::cmp::max(8, (tokens.len() * 2) - usize::from(remove_special));
         let mut output = Vec::with_capacity(tokens_estimation);
         self.detokenize_into(tokens, &mut output, remove_special, unparse_special);
@@ -579,8 +583,15 @@ impl TryFrom<llama_cpp_sys_2::llama_vocab_type> for VocabType {
 
     fn try_from(value: llama_cpp_sys_2::llama_vocab_type) -> Result<Self, Self::Error> {
         match value {
-            llama_cpp_sys_2::LLAMA_VOCAB_TYPE_BPE => Ok(VocabType::BPE),
+            llama_cpp_sys_2::LLAMA_VOCAB_TYPE_NONE => Ok(VocabType::NONE),
             llama_cpp_sys_2::LLAMA_VOCAB_TYPE_SPM => Ok(VocabType::SPM),
+            llama_cpp_sys_2::LLAMA_VOCAB_TYPE_BPE => Ok(VocabType::BPE),
+            llama_cpp_sys_2::LLAMA_VOCAB_TYPE_WPM => Ok(VocabType::WPM),
+            llama_cpp_sys_2::LLAMA_VOCAB_TYPE_UGM => Ok(VocabType::UGM),
+            llama_cpp_sys_2::LLAMA_VOCAB_TYPE_RWKV => Ok(VocabType::RWKV),
+            llama_cpp_sys_2::LLAMA_VOCAB_TYPE_PLAMO2 => Ok(VocabType::PLAMO2),
+            llama_cpp_sys_2::LLAMA_VOCAB_TYPE_TEST => Ok(VocabType::TEST),
+            llama_cpp_sys_2::LLAMA_VOCAB_TYPE_PLAMO3 => Ok(VocabType::PLAMO3),
             unknown => Err(LlamaTokenTypeFromIntError::UnknownValue(unknown)),
         }
     }
